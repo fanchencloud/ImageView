@@ -263,18 +263,17 @@ export class App {
   }
 
   async loadAndShow(path: string) {
+    // No loading indicator by design: the previous image stays on screen
+    // until the new one is fully ready, then swaps in. The seq guard keeps
+    // abandoned (superseded) loads from overwriting the latest one.
     const seq = ++this.loadSeq;
     const s = getSettings();
-    const loading = document.getElementById("loading")!;
     const cached = this.cache.get(path);
     if (cached) {
       if (seq !== this.loadSeq) return;
       this.showEntry(cached);
       return;
     }
-    // Reveal the loading pill only for slow loads; quick ones finish before
-    // the 350 ms delay fires, so the image area never flashes.
-    const loadingTimer = window.setTimeout(() => loading.classList.remove("hidden"), 350);
     try {
       let entry: CacheEntry;
       if (path.toLowerCase().endsWith(".gif")) {
@@ -292,9 +291,6 @@ export class App {
       this.meta = null;
       this.onMetaChange(null);
       this.onStatusUpdate();
-    } finally {
-      clearTimeout(loadingTimer);
-      if (seq === this.loadSeq) loading.classList.add("hidden");
     }
   }
 

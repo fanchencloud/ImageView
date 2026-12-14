@@ -132,23 +132,6 @@ body {
   display: block;
 }
 
-/* Loading pill: bottom-centre, revealed only for slow loads (app.ts applies
-   a 350 ms delay) so quick navigation never flashes it over the image. */
-#loading {
-  position: absolute;
-  bottom: 14px;
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: 40;
-  color: var(--muted);
-  background: rgba(30, 30, 34, 0.82);
-  padding: 4px 14px;
-  border-radius: 999px;
-  border: 1px solid var(--border);
-  font-size: 12px;
-  pointer-events: none;
-}
-
 #empty-hint {
   position: absolute;
   top: 50%;
