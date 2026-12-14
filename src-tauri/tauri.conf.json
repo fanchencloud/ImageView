@@ -1,0 +1,45 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "ImageView",
+  "version": "0.1.0",
+  "identifier": "com.imageview.app",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://127.0.0.1:1420",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "ImageView",
+        "width": 1100,
+        "height": 720,
+        "minWidth": 420,
+        "minHeight": 320,
+        "center": true,
+        "resizable": true,
+        "decorations": false,
+        "transparent": false
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["deb"],
+    "category": "Graphics",
+    "shortDescription": "A fast cross-platform image viewer",
+    "longDescription": "ImageView is a fast, lightweight cross-platform image viewer inspired by Honeyview. Built for convenient image browsing on Linux (GNOME/Wayland) and Windows.",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ]
+  }
+}

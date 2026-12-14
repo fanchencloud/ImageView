@@ -1,0 +1,42 @@
+[package]
+name = "imageview"
+version = "0.1.0"
+description = "ImageView - a fast cross-platform image viewer"
+authors = ["chen"]
+edition = "2021"
+rust-version = "1.77.2"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+tauri-plugin-single-instance = "2"
+tauri-plugin-clipboard-manager = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+image = { version = "0.25", features = ["bmp", "gif", "hdr", "ico", "dds", "tga", "tiff", "pnm", "jpeg", "png", "webp"] }
+fast_image_resize = { version = "6", features = ["image"] }
+kamadak-exif = "0.6"
+trash = "5"
+rand = "0.8"
+
+[target."cfg(windows)".dependencies]
+windows = { version = "0.58", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
+
+[profile.release]
+panic = "abort"
+codegen-units = 1
+lto = true
+opt-level = 3
+strip = true
+
+# Local copy of wry 0.58.2 (from crates.io) with one behavioral patch:
+# add_script_to_execute_on_document_created no longer blocks on the
+# AddScriptToExecuteOnDocumentCreated completion callback, which can never
+# arrive on some systems and deadlocks window creation (blank white window).
+# See the WORKAROUND comment in patches-wry/src/webview2/mod.rs.
+# Replace with the plain crates.io dependency once upstream fixes this.
+[patch.crates-io]
+wry = { path = "../patches-wry" }
