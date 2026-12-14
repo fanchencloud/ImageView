@@ -7,6 +7,12 @@ import { resolveConfirm } from "./app";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
+// Side paging zones: single clicks in the left/right PAGING_ZONE fractions
+// of the stage page prev/next (when 单击两侧翻页 is on). Double-clicks inside
+// these zones must NOT maximize the window — rapid side clicks are paging
+// gestures, and the browser's dblclick would otherwise fire as a side effect.
+const PAGING_ZONE = 0.2;
+
 // ---------- inline SVG icons ----------
 const ICONS: Record<string, string> = {
   open: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 6a1 1 0 0 1 1-1h4l2 2h6a1 1 0 0 1 1 1v7a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6z"/></svg>',
@@ -399,8 +405,8 @@ export class UI {
         const rect = stage.getBoundingClientRect();
         const x = (e.clientX - rect.left) / rect.width;
         if (s.clickSidesPaging && a.viewer.hasImage()) {
-          if (x < 0.2) void a.prev();
-          else if (x > 0.8) void a.next();
+          if (x < PAGING_ZONE) void a.prev();
+          else if (x > 1 - PAGING_ZONE) void a.next();
           else this.showToolbar();
         } else {
           this.showToolbar();
@@ -408,8 +414,17 @@ export class UI {
       }
     });
 
-    // double click: maximize/restore
-    stage.addEventListener("dblclick", () => {
+    // double click: maximize/restore — but NOT inside the side paging zones.
+    // With 单击两侧翻页 on, rapid side clicks are paging gestures; the browser
+    // still fires dblclick for them, which would unexpectedly maximize the
+    // window. The centre band keeps the classic double-click-to-maximize.
+    stage.addEventListener("dblclick", (e) => {
+      const s = getSettings();
+      if (s.clickSidesPaging) {
+        const rect = stage.getBoundingClientRect();
+        const x = (e.clientX - rect.left) / rect.width;
+        if (x < PAGING_ZONE || x > 1 - PAGING_ZONE) return;
+      }
       void getCurrentWindow().toggleMaximize();
     });
 
