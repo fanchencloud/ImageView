@@ -18,7 +18,7 @@ import type { LoadMeta } from "./types";
 import type { Viewer } from "./viewer";
 import { getSettings } from "./settings";
 
-export type EditTool = "pen" | "highlighter" | "mosaic" | "eraser";
+export type EditTool = "pen" | "highlighter" | "mosaic" | "rect" | "eraser";
 
 export interface EditStroke {
   tool: EditTool;
@@ -33,10 +33,11 @@ const TOOL_LABELS: Record<EditTool, string> = {
   pen: "画笔",
   highlighter: "荧光笔",
   mosaic: "马赛克",
+  rect: "标记框",
   eraser: "橡皮",
 };
 
-const TOOLS: EditTool[] = ["pen", "highlighter", "mosaic", "eraser"];
+const TOOLS: EditTool[] = ["pen", "highlighter", "mosaic", "rect", "eraser"];
 
 // Formats canvas can re-encode (overwrite save); others require Save As.
 const REENCODABLE = new Set(["jpeg", "jpg", "jfif", "png", "webp"]);
@@ -47,6 +48,7 @@ const EDIT_ICONS: Record<string, string> = {
     '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M6.5 12.5L5 16l3.5-1.5L16 7l-2.5-2.5-7 8z"/><path d="M12 6l2 2"/><path d="M4 18h12" stroke-width="2"/></svg>',
   mosaic:
     '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="3.5" y="3.5" width="5.5" height="5.5"/><rect x="11" y="3.5" width="5.5" height="5.5"/><rect x="3.5" y="11" width="5.5" height="5.5"/><rect x="11" y="11" width="5.5" height="5.5"/></svg>',
+  rect: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="3.5" y="4.5" width="13" height="11" rx="1"/><path d="M3.5 8h2M14.5 4.5v2" opacity="0.55"/></svg>',
   eraser:
     '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M8.5 15.5l-4-4 7-7 4 4-7 7h-2z"/><path d="M11.5 5.5l4 4"/><path d="M4 18h12"/></svg>',
   undo: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M6.5 5.5L3.5 8.5l3 3"/><path d="M3.5 8.5h8.5a4.5 4.5 0 0 1 4.5 4.5v1.5"/></svg>',
@@ -306,6 +308,13 @@ export class Editor {
 
   private commitStroke(st: EditStroke) {
     if (st.points.length === 0) return;
+    if (st.tool === "rect") {
+      // discard clicks / sub-pixel drags that never formed a real box
+      if (st.points.length < 2) return;
+      const dx = Math.abs(st.points[0].x - st.points[1].x);
+      const dy = Math.abs(st.points[0].y - st.points[1].y);
+      if (dx < 0.002 && dy < 0.002) return;
+    }
     this.undoStack.push(this.snapshot());
     if (this.undoStack.length > 64) this.undoStack.shift();
     this.redoStack = [];
@@ -370,10 +379,31 @@ export class Editor {
       ctx.lineWidth = lw * 3;
       this.tracePath(ctx, st.points, W, H);
       ctx.stroke();
+    } else if (st.tool === "rect") {
+      this.drawRect(ctx, st, W, H);
     } else {
       this.drawMosaic(ctx, st, W, H, useCache);
     }
     ctx.restore();
+  }
+
+  /** annotation box: subtle fill + solid border (two corners in st.points) */
+  private drawRect(ctx: CanvasRenderingContext2D, st: EditStroke, W: number, H: number) {
+    if (st.points.length < 2) return;
+    const a = st.points[0];
+    const b = st.points[1];
+    const x0 = Math.min(a.x, b.x) * W;
+    const y0 = Math.min(a.y, b.y) * H;
+    const x1 = Math.max(a.x, b.x) * W;
+    const y1 = Math.max(a.y, b.y) * H;
+    const lw = Math.max(1, st.size * W);
+    ctx.globalAlpha = 0.15;
+    ctx.fillStyle = st.color;
+    ctx.fillRect(x0, y0, x1 - x0, y1 - y0);
+    ctx.globalAlpha = 1;
+    ctx.strokeStyle = st.color;
+    ctx.lineWidth = lw;
+    ctx.strokeRect(x0, y0, x1 - x0, y1 - y0);
   }
 
   /** pixelates the source image and reveals it through a stroke-shaped mask */
@@ -437,6 +467,12 @@ export class Editor {
       if (!this.active || !this.drawing || !this.current) return;
       const p = this.toNorm(e);
       if (!p) return;
+      if (this.current.tool === "rect") {
+        // rubber-band: the rectangle always keeps exactly two corners
+        this.current.points = [this.current.points[0], p];
+        this.compose();
+        return;
+      }
       const pts = this.current.points;
       const last = pts[pts.length - 1];
       const dx = p.x - last.x;
