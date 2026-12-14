@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>ImageView</title>
+    <link rel="stylesheet" href="/src/styles.css" />
+  </head>
+  <body>
+    <div id="app">
+      <!-- 自定义标题栏（无边框窗口） -->
+      <div id="titlebar" data-tauri-drag-region>
+        <div id="titlebar-left" data-tauri-drag-region>
+          <span id="app-logo"></span>
+          <span id="title-text" data-tauri-drag-region>ImageView</span>
+        </div>
+        <div id="titlebar-right">
+          <button id="btn-min" class="win-btn" title="最小化">
+            <svg viewBox="0 0 12 12"><path d="M2 6h8" stroke="currentColor" stroke-width="1.2" fill="none"/></svg>
+          </button>
+          <button id="btn-max" class="win-btn" title="最大化/还原">
+            <svg viewBox="0 0 12 12"><rect x="2.5" y="2.5" width="7" height="7" fill="none" stroke="currentColor" stroke-width="1.2"/></svg>
+          </button>
+          <button id="btn-close" class="win-btn win-close" title="关闭">
+            <svg viewBox="0 0 12 12"><path d="M3 3l6 6M9 3l-6 6" stroke="currentColor" stroke-width="1.2" fill="none"/></svg>
+          </button>
+        </div>
+      </div>
+
+      <!-- 主舞台 -->
+      <div id="stage-wrap">
+        <div id="toolbar" class="hidden-ui"></div>
+        <div id="stage">
+          <canvas id="canvas"></canvas>
+          <div id="loading" class="hidden">正在打开...</div>
+        </div>
+
+        <!-- EXIF 面板 -->
+        <div id="exif-panel" class="hidden">
+          <div id="exif-header">
+            <span>图片信息</span>
+            <button id="exif-close" title="关闭 (Tab)">×</button>
+          </div>
+          <div id="exif-body"></div>
+        </div>
+
+        <!-- 右键菜单 -->
+        <div id="context-menu" class="hidden"></div>
+
+        <!-- 提示 toast -->
+        <div id="toast" class="hidden"></div>
+      </div>
+
+      <!-- 状态栏 -->
+      <div id="statusbar">
+        <span id="st-file" class="st-item"></span>
+        <span id="st-index" class="st-item"></span>
+        <span id="st-dims" class="st-item"></span>
+        <span id="st-zoom" class="st-item"></span>
+        <span id="st-info" class="st-item"></span>
+        <span id="st-msg" class="st-item"></span>
+      </div>
+
+      <!-- 设置对话框 -->
+      <div id="settings-modal" class="modal hidden">
+        <div class="modal-box">
+          <div class="modal-title">设置 <span class="modal-sub">(F5)</span></div>
+          <div class="modal-body" id="settings-body"></div>
+          <div class="modal-actions">
+            <button id="settings-close" class="primary">关闭</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 热键帮助 -->
+      <div id="help-modal" class="modal hidden">
+        <div class="modal-box modal-wide">
+          <div class="modal-title">热键 <span class="modal-sub">(F1)</span></div>
+          <div class="modal-body" id="help-body"></div>
+          <div class="modal-actions">
+            <button id="help-close" class="primary">关闭</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 确认对话框（删除等） -->
+      <div id="confirm-modal" class="modal hidden">
+        <div class="modal-box">
+          <div class="modal-title" id="confirm-title">确认</div>
+          <div class="modal-body" id="confirm-body"></div>
+          <div class="modal-actions">
+            <button id="confirm-no">取消</button>
+            <button id="confirm-yes" class="primary danger">删除</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Gamma 调节 -->
+      <div id="gamma-modal" class="modal hidden">
+        <div class="modal-box">
+          <div class="modal-title">Gamma 补偿 <span class="modal-sub" id="gamma-value">1.00</span></div>
+          <div class="modal-body">
+            <input type="range" id="gamma-slider" min="0.2" max="3" step="0.05" value="1" />
+            <div class="gamma-hint">Ctrl+G 打开，范围 0.2 ~ 3.0</div>
+          </div>
+          <div class="modal-actions">
+            <button id="gamma-reset">重置</button>
+            <button id="gamma-close" class="primary">关闭</button>
+          </div>
+        </div>
+      </div>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
