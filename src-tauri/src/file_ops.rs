@@ -13,6 +13,24 @@ pub fn delete_to_trash(path: String) -> Result<(), String> {
     Ok(())
 }
 
+/// Writes encoded image bytes (base64) to `path`, overwriting if present.
+/// Used by the (experimental) edit feature to save annotated images.
+#[tauri::command]
+pub fn write_image_file(path: String, data: String) -> Result<(), String> {
+    use base64::Engine as _;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data.trim())
+        .map_err(|e| format!("图像数据解码失败: {}", e))?;
+    let p = std::path::Path::new(&path);
+    if let Some(parent) = p.parent() {
+        if !parent.as_os_str().is_empty() && !parent.exists() {
+            return Err("目标目录不存在".into());
+        }
+    }
+    std::fs::write(p, &bytes).map_err(|e| format!("写入文件失败: {}", e))?;
+    Ok(())
+}
+
 /// Copies the image (as PNG) to the system clipboard.
 /// Linux: pipes to wl-copy (Wayland) or xclip (X11).
 /// Windows: not supported yet in this version (frontend falls back to copying the path).

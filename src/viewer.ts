@@ -36,6 +36,9 @@ export class Viewer {
   gamma = 1;
   private fxDirty = true;
 
+  /** annotation overlay (edit mode), drawn with the exact image geometry */
+  editLayer: HTMLCanvasElement | null = null;
+
   /** user zoom multiplier on top of the mode's base scale */
   private z = 1;
   private panX = 0;
@@ -112,6 +115,39 @@ export class Viewer {
 
   hasImage(): boolean {
     return this.source !== null || this.gif !== null;
+  }
+
+  /** raw source bitmap (null while a GIF is showing or no image) */
+  getSourceBitmap(): ImageBitmap | null {
+    return this.gif ? null : this.source;
+  }
+
+  /** attach/detach the annotation overlay (edit mode) */
+  setEditLayer(canvas: HTMLCanvasElement | null) {
+    this.editLayer = canvas;
+    this.requestRender();
+  }
+
+  /**
+   * Stage-relative CSS px → normalized image coordinates (0..1).
+   * Mirrors the non-dual render geometry; edit mode blocks dual viewing,
+   * so the main image is always centered here.
+   */
+  stageToNorm(cx: number, cy: number): { x: number; y: number } | null {
+    if (!this.source || this.gif) return null;
+    const stageW = this.stage.clientWidth;
+    const stageH = this.stage.clientHeight;
+    if (stageW === 0 || stageH === 0) return null;
+    const fw = this.source.width;
+    const fh = this.source.height;
+    this.baseScale = this.fitScaleFor(fw, fh, stageW, stageH);
+    const s = this.baseScale * this.z;
+    const centerX = stageW / 2 + this.panX;
+    const centerY = stageH / 2 + this.panY;
+    return {
+      x: (cx - (centerX - (fw * s) / 2)) / (fw * s),
+      y: (cy - (centerY - (fh * s) / 2)) / (fh * s),
+    };
   }
 
   zoomIn() {
@@ -460,6 +496,16 @@ export class Viewer {
       ctx.imageSmoothingEnabled = true;
       ctx.imageSmoothingQuality = "high";
       ctx.drawImage(this.fxCanvas, stageCX - (fw * s) / 2, stageCY - (fh * s) / 2, fw * s, fh * s);
+    }
+
+    // annotation overlay (edit mode) — same geometry as the main image
+    if (this.editLayer && this.editLayer.width > 0 && this.editLayer.height > 0) {
+      const lw = this.editLayer.width;
+      const lh = this.editLayer.height;
+      const s = this.baseScale * this.z;
+      const layerCX = dual ? stageW * 0.25 + this.panX : stageCX;
+      ctx.imageSmoothingEnabled = true;
+      ctx.drawImage(this.editLayer, layerCX - (lw * s) / 2, stageCY - (lh * s) / 2, lw * s, lh * s);
     }
 
     // page-turn FX overlay

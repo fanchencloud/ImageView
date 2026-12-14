@@ -21,6 +21,7 @@ fast_image_resize = { version = "6", features = ["image"] }
 kamadak-exif = "0.6"
 trash = "5"
 rand = "0.8"
+base64 = "0.22"
 
 [target."cfg(windows)".dependencies]
 windows = { version = "0.58", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }

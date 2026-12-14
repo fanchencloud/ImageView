@@ -7,6 +7,7 @@ import type { AppSettings, FolderEntry, LoadMeta, ViewMode } from "./types";
 import { MODE_ORDER, formatSize } from "./types";
 import { getSettings, saveSettings } from "./settings";
 import { Viewer, type GifSource } from "./viewer";
+import { Editor } from "./editor";
 
 const IMAGE_EXTS = ["jpg", "jpeg", "jfif", "png", "gif", "bmp", "webp", "tif", "tiff", "ico", "hdr", "dds", "tga"];
 const PREVIEW_CAP = 4096; // max delivered dimension for fast navigation
@@ -20,6 +21,7 @@ interface CacheEntry {
 
 export class App {
   viewer: Viewer;
+  editor: Editor;
   files: string[] = [];
   index = -1;
   folder = "";
@@ -38,10 +40,14 @@ export class App {
   onFilesChange: () => void = () => {};
   toast: (msg: string) => void = () => {};
   onSlideshowChange: () => void = () => {};
+  /** edit mode started/stopped (UI swaps the toolbars) */
+  onEditChange: (active: boolean) => void = () => {};
 
   constructor(private stage: HTMLElement) {
     this.viewer = new Viewer(document.getElementById("canvas") as HTMLCanvasElement, stage);
     this.viewer.onZoomChange = () => this.onStatusUpdate();
+    this.editor = new Editor(this);
+    this.editor.onStateChange = (active) => this.onEditChange(active);
     const win = getCurrentWindow();
     win.onResized(() => this.scheduleBoundsSave());
     win.onMoved(() => this.scheduleBoundsSave());
@@ -98,6 +104,10 @@ export class App {
   }
 
   async openFolder(dir: string, firstFile?: string) {
+    if (this.editor.active) {
+      this.toast("编辑中：请先保存或按 Esc 退出编辑");
+      return;
+    }
     const s = getSettings();
     let entries: FolderEntry[] = [];
     try {
@@ -236,6 +246,10 @@ export class App {
   }
 
   private async gotoClamped(idx: number, fxDir: number) {
+    if (this.editor.active) {
+      this.toast("编辑中：请先保存或按 Esc 退出编辑");
+      return;
+    }
     if (this.files.length === 0) return;
     const target = Math.min(Math.max(idx, 0), this.files.length - 1);
     if (target === this.index && this.meta) return;
@@ -412,6 +426,7 @@ export class App {
       const percent = this.viewer.getZoomPercent();
       const needFull = m === "actual" || percent >= 96;
       if (!needFull || !this.meta || !this.meta.downscaled) return;
+      if (this.editor.active) return; // never swap the source mid-edit
       if (this.upgraded.has(this.meta.path)) return;
       this.upgraded.add(this.meta.path);
       const path = this.meta.path;
@@ -516,6 +531,43 @@ export class App {
       this.startSlideshow();
       this.toast(`幻灯片放映：${sec} 秒`);
     }
+  }
+
+  // ---------- edit mode (experimental) ----------
+
+  async enterEdit() {
+    if (this.editor.active) return;
+    if (!this.meta || !this.viewer.hasImage()) {
+      this.toast("请先打开一张图片");
+      return;
+    }
+    if (this.meta.animated) {
+      this.toast("GIF 暂不支持编辑");
+      return;
+    }
+    const m = this.viewer.getMode();
+    if (m === "dualL2R" || m === "dualR2L") {
+      this.toast("双页模式下暂不支持编辑");
+      return;
+    }
+    this.editor.enter(this.meta);
+    this.toast("编辑模式：拖动绘制 · 滚轮缩放 · Esc 退出");
+  }
+
+  async exitEditRequest() {
+    if (!this.editor.active) return;
+    if (this.editor.isDirty()) {
+      const ok = await confirmDialog("退出编辑", "有未保存的修改，退出后将全部丢失。\n确定退出吗？");
+      if (!ok) return;
+    }
+    this.editor.exit();
+  }
+
+  /** after an overwrite save: drop the stale cache and reload the file */
+  async reloadAfterSave(path: string) {
+    this.cacheDelete(path);
+    this.upgraded.delete(path);
+    await this.loadAndShow(path);
   }
 
   // ---------- file operations ----------

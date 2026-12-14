@@ -74,6 +74,7 @@ export class UI {
     app.onFilesChange = () => this.updateStatus();
     app.toast = (msg) => this.toast(msg);
     app.onSlideshowChange = () => this.updateSlideshowBtn();
+    app.onEditChange = (active) => this.onEditChange(active);
 
     this.updateStatus();
     this.updateSlideshowBtn();
@@ -164,6 +165,7 @@ export class UI {
 
   showToolbar() {
     if (this.immersive) return;
+    if (this.app.editor.active) return; // edit mode owns the screen chrome
     if (getSettings().toolbarMode === "always") {
       this.toolbar.classList.remove("hidden-ui");
       if (this.hideTimer) {
@@ -198,7 +200,8 @@ export class UI {
     // strip element would sit above the stage and swallow its mouse/wheel
     // events (panning, zoom, click paging would die in the top band).
     window.addEventListener("mousemove", (e) => {
-      if (this.immersive || getSettings().toolbarMode !== "hover") return;
+      if (this.immersive || this.app.editor.active || getSettings().toolbarMode !== "hover")
+        return;
       const wr = wrap.getBoundingClientRect();
       const inZone =
         e.clientY >= wr.top &&
@@ -234,6 +237,24 @@ export class UI {
       this.showToolbar();
     }
     this.toast(this.immersive ? "沉浸式模式：开（按 ` 键退出）" : "沉浸式模式：关");
+  }
+
+  /** swap window chrome between browsing and edit mode */
+  private onEditChange(active: boolean) {
+    $("edit-toolbar").classList.toggle("hidden", !active);
+    $("edit-overlay").classList.toggle("hidden", !active);
+    if (active) {
+      if (this.immersive) this.toggleImmersive();
+      if (this.exifVisible) this.toggleExif();
+      if (this.hideTimer) {
+        clearTimeout(this.hideTimer);
+        this.hideTimer = null;
+      }
+      this.toolbar.classList.add("hidden-ui");
+      this.hideContextMenu();
+    } else {
+      this.showToolbar();
+    }
   }
 
   // ---------- status ----------
@@ -565,6 +586,7 @@ export class UI {
     sepEl();
 
     // 其他
+    item("编辑图像", () => void a.enterEdit(), { key: "E" });
     item("设为桌面壁纸", () => void a.setWallpaper());
     item("复制图像", () => void a.copyCurrentImage(), { key: "Ctrl+C" });
     item("复制 EXIF 信息", () => void a.copyExifText(), { key: "Ctrl+Shift+C" });
@@ -661,6 +683,13 @@ export class UI {
           ["Ctrl+F / Ctrl+M", "垂直 / 水平翻转"],
           ["Ctrl+I", "反相"],
           ["Ctrl+G", "Gamma 补偿"],
+        ]],
+        ["编辑（实验性）", [
+          ["E", "进入编辑模式"],
+          ["Esc", "退出编辑（有修改时询问）"],
+          ["Ctrl+Z", "撤销"],
+          ["Ctrl+Y / Ctrl+Shift+Z", "重做"],
+          ["Ctrl+S", "保存（覆盖原文件）"],
         ]],
         ["文件", [
           ["F2", "打开图片"],

@@ -70,6 +70,7 @@ pub fn run() {
             folder::scan_folder,
             folder::list_sibling_image_folders,
             file_ops::delete_to_trash,
+            file_ops::write_image_file,
             file_ops::copy_image_to_clipboard,
             file_ops::set_wallpaper,
             settings::get_settings,

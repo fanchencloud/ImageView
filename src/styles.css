@@ -228,6 +228,86 @@ body.immersive #toolbar {
   white-space: nowrap;
 }
 
+/* ---------- edit mode (experimental) ---------- */
+#edit-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 20; /* above canvas, below EXIF panel (25) and toolbars (30) */
+  cursor: crosshair;
+  touch-action: none;
+}
+
+#edit-overlay.hidden {
+  display: none;
+}
+
+#edit-toolbar {
+  position: absolute;
+  top: 8px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  background: rgba(38, 38, 43, 0.92);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 4px 6px;
+  backdrop-filter: blur(6px);
+  max-width: 96%;
+  flex-wrap: wrap;
+  justify-content: center;
+}
+
+#edit-toolbar.hidden {
+  display: none;
+}
+
+/* active tool: accent color + Honeyview-style red dot */
+#edit-toolbar .tb-btn.tool-active {
+  color: var(--accent);
+  background: var(--panel-2);
+  position: relative;
+}
+
+#edit-toolbar .tb-btn.tool-active::after {
+  content: "";
+  position: absolute;
+  right: 2px;
+  top: 2px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--danger);
+}
+
+.ed-color {
+  width: 26px;
+  height: 26px;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--panel-2);
+  cursor: pointer;
+}
+
+.ed-size {
+  width: 72px;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.tb-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.tb-btn:disabled:hover {
+  background: transparent;
+  color: var(--text);
+}
+
 /* ---------- status bar ---------- */
 #statusbar {
   height: var(--statusbar-h);

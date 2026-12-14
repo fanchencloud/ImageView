@@ -46,6 +46,11 @@ export function initKeys(app: App, ui: UI) {
           return;
         }
       }
+      if (app.editor.active) {
+        e.preventDefault();
+        void app.exitEditRequest();
+        return;
+      }
       if (ui.exifVisible) {
         ui.toggleExif();
         e.preventDefault();
@@ -65,6 +70,31 @@ export function initKeys(app: App, ui: UI) {
 
     // While a modal is open, ignore other keys
     if (isModalOpen()) return;
+
+    // Edit mode: only the editing shortcuts stay live; every viewer
+    // shortcut (navigation, rotation, zoom, …) is swallowed.
+    if (app.editor.active) {
+      if (ctrl && !alt) {
+        if (key === "z" || key === "Z") {
+          e.preventDefault();
+          if (shift) app.editor.redo();
+          else app.editor.undo();
+          return;
+        }
+        if (key === "y" || key === "Y") {
+          e.preventDefault();
+          app.editor.redo();
+          return;
+        }
+        if (key === "s" || key === "S") {
+          e.preventDefault();
+          void app.editor.save(true);
+          return;
+        }
+        return; // swallow other Ctrl combos
+      }
+      return; // swallow everything else while editing
+    }
 
     // Alt+Enter: fullscreen
     if (alt && key === "Enter") {
@@ -298,6 +328,11 @@ export function initKeys(app: App, ui: UI) {
       case "`":
         e.preventDefault();
         ui.toggleImmersive();
+        return;
+      case "e":
+      case "E":
+        e.preventDefault();
+        void app.enterEdit();
         return;
       case "Delete":
         e.preventDefault();
