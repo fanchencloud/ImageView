@@ -48,6 +48,7 @@ use webkit2gtk_sys::{
   webkit_get_major_version, webkit_get_micro_version, webkit_get_minor_version,
   webkit_policy_decision_ignore, webkit_policy_decision_use,
 };
+
 #[cfg(feature = "x11")]
 use x11_dl::xlib::*;
 
@@ -66,6 +67,25 @@ const WEBVIEW_ID: &str = "webview_id";
 mod drag_drop;
 mod synthetic_mouse_events;
 mod web_context;
+
+/// `webkit_web_view_run_javascript` was deprecated in WebKitGTK 2.40 and
+/// replaced by `webkit_web_view_evaluate_javascript` (available through the
+/// `v2_40` feature of the `webkit2gtk` crate). The old API still works, so
+/// use it on older toolchains where the feature is unavailable.
+///
+/// Note: the replacement returns a `javascriptcore::Value` instead of a
+/// `JavascriptResult`, so callers convert it with
+/// `.js_value().and_then(|js| js.to_json(0))` directly.
+#[cfg(feature = "linux-body")]
+pub(crate) fn run_script(webview: &WebView, script: &str) {
+  webview.evaluate_javascript(script, None, None, None::<&Cancellable>, |_result| {});
+}
+
+#[cfg(not(feature = "linux-body"))]
+#[allow(deprecated)]
+pub(crate) fn run_script(webview: &WebView, script: &str) {
+  webview.run_javascript(script, None::<&Cancellable>, |_| {});
+}
 
 #[cfg(feature = "x11")]
 struct X11Data {
@@ -367,14 +387,8 @@ impl InnerWebView {
       if let LoadEvent::Committed = event {
         let mut pending_scripts_ = pending_scripts.lock().unwrap();
         if let Some(pending_scripts) = pending_scripts_.take() {
-          let cancellable: Option<&Cancellable> = None;
           for script in pending_scripts {
-            webview.run_javascript(&script, cancellable, |_result| {
-              #[cfg(feature = "tracing")]
-              if let Err(error) = _result {
-                tracing::debug!("Exception during script eval: {error}");
-              }
-            });
+            run_script(&webview, &script);
           }
         }
       }
@@ -788,11 +802,37 @@ impl InnerWebView {
     if let Some(pending_scripts) = &mut *self.pending_scripts.lock().unwrap() {
       pending_scripts.push(js.into());
     } else {
-      let cancellable: Option<&Cancellable> = None;
-
       #[cfg(feature = "tracing")]
       let span = SendEnteredSpan(tracing::debug_span!("wry::eval").entered());
 
+      #[cfg(feature = "linux-body")]
+      self.webview.evaluate_javascript(
+        js,
+        None,
+        None,
+        None::<&Cancellable>,
+        |result| {
+          #[cfg(feature = "tracing")]
+          drop(span);
+
+          #[cfg(feature = "tracing")]
+          if let Err(error) = &result {
+            tracing::debug!("Exception during script eval: {error}");
+          }
+
+          if let Some(callback) = callback {
+            let result = result
+              .map(|value| value.to_json(0).map(String::from))
+              .unwrap_or_default()
+              .unwrap_or_default();
+
+            callback(result);
+          }
+        },
+      );
+
+      #[cfg(not(feature = "linux-body"))]
+      #[allow(deprecated)]
       self.webview.run_javascript(js, cancellable, |result| {
         #[cfg(feature = "tracing")]
         drop(span);

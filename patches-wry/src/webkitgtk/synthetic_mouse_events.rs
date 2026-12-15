@@ -6,6 +6,8 @@ use gtk::{
 };
 use webkit2gtk::{SettingsExt, WebView, WebViewExt};
 
+use super::run_script;
+
 pub fn setup(webview: &WebView) {
   webview.add_events(EventMask::BUTTON1_MOTION_MASK | EventMask::BUTTON_PRESS_MASK);
 
@@ -19,20 +21,18 @@ pub fn setup(webview: &WebView) {
       8 => {
         inhibit = true;
         bf_state_c.set(BACK);
-        webview.run_javascript(
+        run_script(
+          webview,
           &create_js_mouse_event(webview, event, true, &bf_state_c),
-          None::<&gtk::gio::Cancellable>,
-          |_| {},
         );
       }
       // forward button
       9 => {
         inhibit = true;
         bf_state_c.set(FORWARD);
-        webview.run_javascript(
+        run_script(
+          webview,
           &create_js_mouse_event(webview, event, true, &bf_state_c),
-          None::<&gtk::gio::Cancellable>,
-          |_| {},
         );
       }
       _ => {}
@@ -53,20 +53,18 @@ pub fn setup(webview: &WebView) {
       8 => {
         inhibit = true;
         bf_state_c.remove(BACK);
-        webview.run_javascript(
+        run_script(
+          webview,
           &create_js_mouse_event(webview, event, false, &bf_state_c),
-          None::<&gtk::gio::Cancellable>,
-          |_| {},
         );
       }
       // forward button
       9 => {
         inhibit = true;
         bf_state_c.remove(FORWARD);
-        webview.run_javascript(
+        run_script(
+          webview,
           &create_js_mouse_event(webview, event, false, &bf_state_c),
-          None::<&gtk::gio::Cancellable>,
-          |_| {},
         );
       }
       _ => {}
