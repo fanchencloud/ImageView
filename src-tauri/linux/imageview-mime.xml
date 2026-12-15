@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="image/x-targa">
+    <comment>Targa image</comment>
+    <glob pattern="*.tga"/>
+    <alias type="image/x-targa"/>
+  </mime-type>
+  <mime-type type="image/x-dds">
+    <comment>DirectDraw Surface image</comment>
+    <glob pattern="*.dds"/>
+    <alias type="image/x-dds"/>
+  </mime-type>
+  <mime-type type="image/vnd.radiance">
+    <comment>Radiance HDR image</comment>
+    <glob pattern="*.hdr"/>
+    <alias type="image/x-hdr"/>
+  </mime-type>
+  <mime-type type="image/x-exr">
+    <comment>OpenEXR image</comment>
+    <glob pattern="*.exr"/>
+    <alias type="image/x-exr"/>
+  </mime-type>
+</mime-info>

@@ -31,7 +31,7 @@
   "bundle": {
     "active": true,
     "targets": ["deb"],
-    "category": "Graphics",
+    "category": "Graphics and Design",
     "shortDescription": "A fast cross-platform image viewer",
     "longDescription": "ImageView is a fast, lightweight cross-platform image viewer inspired by Honeyview. Built for convenient image browsing on Linux (GNOME/Wayland) and Windows.",
     "icon": [
@@ -40,6 +40,23 @@
       "icons/128x128@2x.png",
       "icons/icon.icns",
       "icons/icon.ico"
-    ]
+    ],
+    "linux": {
+      "deb": {
+        "depends": [
+          "libwebkit2gtk-4.1-0",
+          "libgtk-3-0",
+          "libayatana-appindicator3-1",
+          "librsvg2-2"
+        ],
+        "desktopTemplate": "linux/imageview.desktop",
+        "postInstallScript": "linux/post-install.sh",
+        "postRemoveScript": "linux/post-remove.sh",
+        "files": {
+          "/usr/share/mime/packages/imageview.xml": "linux/imageview-mime.xml",
+          "/usr/share/glib-2.0/schemas/com.imageview.app.default-handlers.gschema.xml": "linux/com.imageview.app.default-handlers.gschema.xml"
+        }
+      }
+    }
   }
 }

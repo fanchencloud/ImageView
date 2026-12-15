@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=ImageView
+Comment=A fast cross-platform image viewer
+Exec=imageview %F
+Icon=imageview
+Terminal=false
+Categories=Graphics;Viewer;
+Keywords=image;viewer;photo;picture;图片;看图;
+MimeType=image/jpeg;image/png;image/gif;image/webp;image/bmp;image/vnd.microsoft.icon;image/x-icon;image/tiff;image/x-targa;image/x-dds;image/x-photoshop;image/vnd.radiance;image/x-exr;
+StartupNotify=true

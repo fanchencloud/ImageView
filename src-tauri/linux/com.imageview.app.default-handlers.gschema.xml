@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<schemalist>
+  <schema path="/com/imageview/app/default-handlers/" id="com.imageview.app.default-handlers">
+    <key name="image-viewer" type="s">
+      <default>'imageview.desktop'</default>
+      <summary>Default image viewer</summary>
+      <description>Desktop file of the default image viewer (used by the desktop environment for MIME defaults).</description>
+    </key>
+  </schema>
+</schemalist>
