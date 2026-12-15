@@ -49,9 +49,15 @@ pub fn run() {
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
             use tauri::Emitter;
+            // The plugin forwards the full argv of the second instance on
+            // every platform (Linux D-Bus / Windows WM_COPYDATA / macOS),
+            // starting with the executable path itself. Skip element 0 to
+            // match the startup path in `setup`, otherwise the executable
+            // path ends up queued as a "file to open" and the frontend
+            // shows a bogus error toast.
             if let Some(state) = app.try_state::<PendingPaths>() {
                 if let Ok(mut pending) = state.0.lock() {
-                    pending.extend(argv.into_iter().filter(|a| !a.is_empty()));
+                    pending.extend(argv.into_iter().skip(1).filter(|a| !a.is_empty()));
                 }
             }
             let _ = app.emit("imageview://open-paths", ());
