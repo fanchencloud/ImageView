@@ -32,13 +32,13 @@ pub async fn copy_image_to_clipboard(path: String) -> Result<(), String> {
         let mut png: Vec<u8> = Vec::new();
         {
             let mut cursor = std::io::Cursor::new(&mut png);
-            let mut encoder = image::codecs::png::PngEncoder::new(&mut cursor);
+            let encoder = image::codecs::png::PngEncoder::new(&mut cursor);
             encoder
                 .write_image(
                     rgba.as_raw(),
                     rgba.width(),
                     rgba.height(),
-                    image::ColorType::Rgba8,
+                    image::ExtendedColorType::Rgba8,
                 )
                 .map_err(|e| e.to_string())?;
         }
