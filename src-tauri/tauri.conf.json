@@ -30,7 +30,7 @@
   },
   "bundle": {
     "active": true,
-    "targets": ["deb"],
+    "targets": ["deb", "msi", "nsis", "dmg", "app"],
     "category": "Graphics and Design",
     "shortDescription": "A fast cross-platform image viewer",
     "longDescription": "ImageView is a fast, lightweight cross-platform image viewer inspired by Honeyview. Built for convenient image browsing on Linux (GNOME/Wayland) and Windows.",
