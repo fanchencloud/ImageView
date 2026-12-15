@@ -90,6 +90,22 @@ export function initKeys(app: App, ui: UI) {
       return;
     }
 
+    // Ctrl+Alt combinations (checked before the Ctrl-only block)
+    if (ctrl && alt) {
+      if (key === "PageDown") {
+        e.preventDefault();
+        void app.randomJump(1);
+        return;
+      }
+      if (key === "PageUp") {
+        e.preventDefault();
+        void app.randomJump(-1);
+        return;
+      }
+      // Other Ctrl+Alt combos are ignored
+      return;
+    }
+
     // Ctrl combinations
     if (ctrl && !alt) {
       switch (key) {
@@ -156,17 +172,6 @@ export function initKeys(app: App, ui: UI) {
         default:
           break;
       }
-      // Ctrl+Alt+PageUp/Down: random
-      if (ctrl && alt && key === "PageDown") {
-        e.preventDefault();
-        void app.randomJump(1);
-        return;
-      }
-      if (ctrl && alt && key === "PageUp") {
-        e.preventDefault();
-        void app.randomJump(-1);
-        return;
-      }
       // Ctrl+0..9: slideshow
       if (/^[0-9]$/.test(key)) {
         e.preventDefault();
@@ -176,9 +181,6 @@ export function initKeys(app: App, ui: UI) {
       }
       return;
     }
-
-    // Ctrl+Alt random (without ctrl handled above; some layouts)
-    if (ctrl && alt) return;
 
     // Alt combinations: rotation
     if (alt) {

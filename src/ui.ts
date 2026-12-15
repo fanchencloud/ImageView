@@ -13,6 +13,10 @@ const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as 
 // gestures, and the browser's dblclick would otherwise fire as a side effect.
 const PAGING_ZONE = 0.2;
 
+// Pending delayed-close timer for context-menu submenus (module scope so a
+// freshly opened menu can cancel a stale timer from the previous one).
+let cmCloseTimer: number | null = null;
+
 // ---------- inline SVG icons ----------
 const ICONS: Record<string, string> = {
   open: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 6a1 1 0 0 1 1-1h4l2 2h6a1 1 0 0 1 1 1v7a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6z"/></svg>',
@@ -450,17 +454,57 @@ export class UI {
     const s = getSettings();
     menu.innerHTML = "";
 
-    const item = (
+    type CmRow = {
+      label: string;
+      action: () => void;
+      check?: boolean;
+      key?: string;
+      danger?: boolean;
+    };
+    type CmSubEntry = CmRow | { sep: true };
+
+    const hideMenu = () => this.hideContextMenu();
+    const closeSubs = () => {
+      menu.querySelectorAll(".cm-submenu").forEach((el) => el.remove());
+      menu.querySelectorAll(".sub-open").forEach((el) => el.classList.remove("sub-open"));
+    };
+
+    // Delay closing on mouseleave so the pointer can cross the small gap
+    // between a parent item and its floating submenu.
+    const cancelClose = () => {
+      if (cmCloseTimer !== null) {
+        window.clearTimeout(cmCloseTimer);
+        cmCloseTimer = null;
+      }
+    };
+    cancelClose();
+    menu.onmouseenter = cancelClose;
+    menu.onmouseleave = () => {
+      cancelClose();
+      cmCloseTimer = window.setTimeout(() => {
+        cmCloseTimer = null;
+        closeSubs();
+      }, 180);
+    };
+
+    const makeSep = () => {
+      const d = document.createElement("div");
+      d.className = "cm-sep";
+      return d;
+    };
+
+    const makeRow = (
       label: string,
-      action: () => void,
-      opts: { check?: boolean; key?: string; danger?: boolean } = {}
+      opts: { check?: boolean; key?: string; danger?: boolean; arrow?: boolean },
+      onClick?: () => void
     ) => {
       const el = document.createElement("div");
-      el.className = "cm-item" + (opts.danger ? " danger" : "");
+      el.className = "cm-item" + (opts.danger ? " danger" : "") + (opts.arrow ? " has-sub" : "");
       const check = document.createElement("span");
       check.className = "cm-check";
       check.textContent = opts.check ? "✓" : "";
       const text = document.createElement("span");
+      text.className = "cm-label";
       text.textContent = label;
       el.appendChild(check);
       el.appendChild(text);
@@ -470,20 +514,140 @@ export class UI {
         k.textContent = opts.key;
         el.appendChild(k);
       }
-      el.onclick = () => {
-        this.hideContextMenu();
+      if (opts.arrow) {
+        const ar = document.createElement("span");
+        ar.className = "cm-arrow";
+        ar.textContent = "▸";
+        el.appendChild(ar);
+      }
+      if (onClick) el.onclick = onClick;
+      return el;
+    };
+
+    const openSubmenu = (anchor: HTMLElement, entries: CmSubEntry[]) => {
+      cancelClose();
+      closeSubs();
+      anchor.classList.add("sub-open");
+      const sub = document.createElement("div");
+      sub.className = "cm-submenu";
+      for (const e of entries) {
+        if ("sep" in e) {
+          sub.appendChild(makeSep());
+          continue;
+        }
+        sub.appendChild(
+          makeRow(
+            e.label,
+            { check: e.check, key: e.key, danger: e.danger },
+            () => {
+              hideMenu();
+              e.action();
+            }
+          )
+        );
+      }
+      menu.appendChild(sub);
+      const r = anchor.getBoundingClientRect();
+      const sw = sub.offsetWidth;
+      const sh = sub.offsetHeight;
+      let left = r.right + 2;
+      if (left + sw > window.innerWidth - 4) left = r.left - sw - 2;
+      let top = r.top - 4;
+      if (top + sh > window.innerHeight - 4) top = window.innerHeight - sh - 4;
+      sub.style.left = `${Math.max(4, left)}px`;
+      sub.style.top = `${Math.max(4, top)}px`;
+    };
+
+    const subRow = (label: string, entries: CmSubEntry[], key?: string) => {
+      const el = makeRow(label, { arrow: true, key });
+      el.onmouseenter = () => openSubmenu(el, entries);
+      el.onclick = () => openSubmenu(el, entries);
+      return el;
+    };
+
+    const topRow = (
+      label: string,
+      action: () => void,
+      opts: { check?: boolean; key?: string; danger?: boolean } = {}
+    ) => {
+      const el = makeRow(label, opts, () => {
+        hideMenu();
+        action();
+      });
+      el.onmouseenter = () => closeSubs();
+      return el;
+    };
+
+    // 顶部图标栏（打开 / 文件夹 / 删除 / 信息 / 帮助 / 设置）
+    const topbar = document.createElement("div");
+    topbar.className = "cm-topbar";
+    const iconBtn = (title: string, icon: string, action: () => void) => {
+      const b = document.createElement("button");
+      b.className = "cm-icon-btn";
+      b.title = title;
+      b.innerHTML = icon;
+      b.onclick = () => {
+        hideMenu();
         action();
       };
-      menu.appendChild(el);
+      topbar.appendChild(b);
     };
+    iconBtn("打开图片 (F2)", ICONS.open, () => void a.openDialog());
+    iconBtn("打开文件夹 (F)", ICONS.folder, () => void a.openFolderDialog());
+    iconBtn("删除 (Del)", ICONS.trash, () => void a.deleteCurrent());
+    iconBtn("图片信息 (Tab)", ICONS.exif, () => this.toggleExif());
+    iconBtn("热键帮助 (F1)", ICONS.help, () => this.openHelp());
+    iconBtn("设置 (F5)", ICONS.gear, () => this.openSettings());
+    menu.appendChild(topbar);
+    menu.appendChild(makeSep());
 
-    const sepEl = () => {
-      const d = document.createElement("div");
-      d.className = "cm-sep";
-      menu.appendChild(d);
-    };
+    // 排序方式 ▸
+    const sorts: [SortBy, string][] = [
+      ["name", "文件名"],
+      ["date", "修改日期"],
+      ["size", "大小"],
+      ["type", "类型"],
+    ];
+    const sortEntries: CmSubEntry[] = sorts.map(([k, label]) => ({
+      label,
+      check: s.sortBy === k,
+      action: () => {
+        void saveSettings({ sortBy: k });
+        void a.refreshFolder();
+      },
+    }));
+    sortEntries.push({ sep: true });
+    sortEntries.push({
+      label: "降序",
+      check: s.sortDescending,
+      action: () => {
+        void saveSettings({ sortDescending: !s.sortDescending });
+        void a.refreshFolder();
+      },
+    });
+    menu.appendChild(subRow("排序方式", sortEntries));
 
-    // 浏览方式
+    // 旋转图像 ▸
+    menu.appendChild(
+      subRow("旋转图像", [
+        { label: "不旋转", check: v.rotation === 0, key: "Alt+↑", action: () => v.setRotation(0) },
+        { label: "逆时针旋转 90°", key: "Alt+←", action: () => v.rotateBy(-90) },
+        { label: "顺时针旋转 90°", key: "Alt+→", action: () => v.rotateBy(90) },
+        { label: "旋转 180°", check: v.rotation === 180, key: "Alt+↓", action: () => v.setRotation(180) },
+      ])
+    );
+
+    // 图像处理 ▸
+    menu.appendChild(
+      subRow("图像处理", [
+        { label: "反相", check: v.invert, key: "Ctrl+I", action: () => v.setInvert(!v.invert) },
+        { label: "Gamma 补偿...", key: "Ctrl+G", action: () => this.openGamma() },
+        { label: "垂直翻转", check: v.flipV, key: "Ctrl+F", action: () => v.setFlipV(!v.flipV) },
+        { label: "水平翻转", check: v.flipH, key: "Ctrl+M", action: () => v.setFlipH(!v.flipH) },
+      ])
+    );
+
+    // 浏览模式 ▸
     const modes: [ViewMode, string][] = [
       ["actual", "原始大小 (100%)"],
       ["fit", "适合窗口"],
@@ -491,89 +655,86 @@ export class UI {
       ["dualL2R", "智能双页 (左→右)"],
       ["dualR2L", "智能双页 (右←左)"],
     ];
-    for (const [m, label] of modes) {
-      item(label, () => void a.setViewMode(m), { check: v.getMode() === m });
-    }
-    item("拉伸小图", () => {
-      void saveSettings({ stretchSmall: !s.stretchSmall });
-      v.setStretchSmall(!s.stretchSmall);
-    }, { check: s.stretchSmall, key: "Z" });
-    sepEl();
+    const modeEntries: CmSubEntry[] = modes.map(([m, label]) => ({
+      label,
+      check: v.getMode() === m,
+      action: () => void a.setViewMode(m),
+    }));
+    modeEntries.push({ sep: true });
+    modeEntries.push({
+      label: "拉伸小图",
+      check: s.stretchSmall,
+      key: "Z",
+      action: () => {
+        void saveSettings({ stretchSmall: !s.stretchSmall });
+        v.setStretchSmall(!s.stretchSmall);
+      },
+    });
+    menu.appendChild(subRow("浏览模式", modeEntries));
 
-    // 排序
-    const sorts: [SortBy, string][] = [
-      ["name", "文件名"],
-      ["date", "修改日期"],
-      ["size", "大小"],
-      ["type", "类型"],
-    ];
-    for (const [k, label] of sorts) {
-      item(label, () => {
-        void saveSettings({ sortBy: k });
-        void a.refreshFolder();
-      }, { check: s.sortBy === k });
-    }
-    item("降序", () => {
-      void saveSettings({ sortDescending: !s.sortDescending });
-      void a.refreshFolder();
-    }, { check: s.sortDescending });
-    sepEl();
-
-    // 旋转
-    item("不旋转", () => v.setRotation(0), { check: v.rotation === 0, key: "Alt+↑" });
-    item("逆时针旋转 90°", () => v.rotateBy(-90), { key: "Alt+←" });
-    item("顺时针旋转 90°", () => v.rotateBy(90), { key: "Alt+→" });
-    item("旋转 180°", () => v.setRotation(180), { check: v.rotation === 180, key: "Alt+↓" });
-    sepEl();
-
-    // 图像处理
-    item("反相", () => v.setInvert(!v.invert), { check: v.invert, key: "Ctrl+I" });
-    item("Gamma 补偿...", () => this.openGamma(), { key: "Ctrl+G" });
-    item("垂直翻转", () => v.setFlipV(!v.flipV), { check: v.flipV, key: "Ctrl+F" });
-    item("水平翻转", () => v.setFlipH(!v.flipH), { check: v.flipH, key: "Ctrl+M" });
-    sepEl();
-
-    // 幻灯片
-    const intervals = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 15, 20, 30, 60];
-    for (const sec of intervals) {
-      item(
-        sec === 0 ? "停止放映" : `${sec} 秒`,
-        () => void a.setSlideshowInterval(sec),
-        { check: s.slideshowInterval === sec, key: sec > 0 && sec <= 9 ? `Ctrl+${sec}` : undefined }
-      );
-    }
-    item("循环", () => {
-      void saveSettings({ slideshowLoop: !s.slideshowLoop });
-    }, { check: s.slideshowLoop });
-    item("随机", () => {
-      void saveSettings({ slideshowRandom: !s.slideshowRandom });
-    }, { check: s.slideshowRandom });
-    sepEl();
-
-    // 翻页效果
+    // 翻页效果 ▸
     const fxs: [PageFx, string][] = [
       ["none", "无效果"],
       ["fade", "淡出"],
       ["slide", "滑动"],
       ["flip", "翻转"],
     ];
-    for (const [fx, label] of fxs) {
-      item(label, () => {
-        void saveSettings({ pageFx: fx });
-      }, { check: s.pageFx === fx });
-    }
-    sepEl();
+    menu.appendChild(
+      subRow(
+        "翻页效果",
+        fxs.map(([fx, label]) => ({
+          label,
+          check: s.pageFx === fx,
+          action: () => {
+            void saveSettings({ pageFx: fx });
+          },
+        }))
+      )
+    );
+
+    // 幻灯片放映 ▸
+    const intervals = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 15, 20, 30, 60];
+    const slideEntries: CmSubEntry[] = intervals.map((sec) => ({
+      label: sec === 0 ? "停止放映" : `${sec} 秒`,
+      check: s.slideshowInterval === sec,
+      key: sec > 0 && sec <= 9 ? `Ctrl+${sec}` : undefined,
+      action: () => void a.setSlideshowInterval(sec),
+    }));
+    slideEntries.push({ sep: true });
+    slideEntries.push({
+      label: "循环",
+      check: s.slideshowLoop,
+      action: () => {
+        void saveSettings({ slideshowLoop: !s.slideshowLoop });
+      },
+    });
+    slideEntries.push({
+      label: "随机",
+      check: s.slideshowRandom,
+      action: () => {
+        void saveSettings({ slideshowRandom: !s.slideshowRandom });
+      },
+    });
+    menu.appendChild(subRow("幻灯片放映", slideEntries));
+
+    menu.appendChild(makeSep());
+
+    // 信息 / 显示
+    menu.appendChild(topRow("图片信息", () => this.toggleExif(), { check: this.exifVisible, key: "Tab" }));
+    menu.appendChild(topRow("沉浸式模式", () => this.toggleImmersive(), { check: this.immersive, key: "`" }));
+    menu.appendChild(makeSep());
+
+    // 文件操作
+    menu.appendChild(topRow("复制图像", () => void a.copyCurrentImage(), { key: "Ctrl+C" }));
+    menu.appendChild(topRow("复制 EXIF 信息", () => void a.copyExifText(), { key: "Ctrl+Shift+C" }));
+    menu.appendChild(topRow("设为桌面壁纸", () => void a.setWallpaper()));
+    menu.appendChild(topRow("删除", () => void a.deleteCurrent(), { key: "Del", danger: true }));
+    menu.appendChild(makeSep());
 
     // 其他
-    item("设为桌面壁纸", () => void a.setWallpaper());
-    item("复制图像", () => void a.copyCurrentImage(), { key: "Ctrl+C" });
-    item("复制 EXIF 信息", () => void a.copyExifText(), { key: "Ctrl+Shift+C" });
-    item("EXIF 信息", () => this.toggleExif(), { key: "Tab" });
-    item("沉浸式模式", () => this.toggleImmersive(), { check: this.immersive, key: "`" });
-    item("删除", () => void a.deleteCurrent(), { key: "Del", danger: true });
-    sepEl();
-    item("设置...", () => this.openSettings(), { key: "F5" });
-    item("退出", () => void getCurrentWindow().close(), { key: "X" });
+    menu.appendChild(topRow("热键帮助", () => this.openHelp(), { key: "F1" }));
+    menu.appendChild(topRow("设置...", () => this.openSettings(), { key: "F5" }));
+    menu.appendChild(topRow("退出", () => void getCurrentWindow().close(), { key: "X" }));
 
     // position
     menu.classList.remove("hidden");
@@ -589,7 +750,10 @@ export class UI {
   }
 
   hideContextMenu() {
-    $("context-menu").classList.add("hidden");
+    const menu = $("context-menu");
+    menu.classList.add("hidden");
+    menu.querySelectorAll(".cm-submenu").forEach((el) => el.remove());
+    menu.querySelectorAll(".sub-open").forEach((el) => el.classList.remove("sub-open"));
   }
 
   // ---------- modals ----------

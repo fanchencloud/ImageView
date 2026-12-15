@@ -268,7 +268,7 @@ body.immersive #toolbar {
   position: absolute;
   top: 0;
   right: 0;
-  bottom: 0;
+  max-height: 100%;
   width: 320px;
   z-index: 25;
   background: rgba(30, 30, 34, 0.96);
@@ -305,7 +305,7 @@ body.immersive #toolbar {
 }
 
 #exif-body {
-  flex: 1 1 auto;
+  flex: 0 1 auto;
   overflow-y: auto;
   padding: 8px 12px;
 }
@@ -366,11 +366,24 @@ body.immersive #toolbar {
   flex: 0 0 auto;
 }
 
+.cm-item .cm-label {
+  flex: 1 1 auto;
+}
+
 .cm-item .cm-key {
-  margin-left: auto;
   color: var(--muted);
   font-size: 11px;
   padding-left: 16px;
+}
+
+.cm-item .cm-arrow {
+  color: var(--muted);
+  font-size: 10px;
+  padding-left: 12px;
+}
+
+.cm-item.sub-open {
+  background: var(--panel-2);
 }
 
 .cm-item.danger {
@@ -381,6 +394,53 @@ body.immersive #toolbar {
   height: 1px;
   background: var(--border);
   margin: 5px 8px;
+}
+
+/* top icon bar inside the context menu */
+.cm-topbar {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px 2px 6px;
+  border-bottom: 1px solid var(--border);
+  margin-bottom: 5px;
+}
+
+.cm-icon-btn {
+  width: 34px;
+  height: 28px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  border-radius: 5px;
+  cursor: pointer;
+  padding: 0;
+}
+
+.cm-icon-btn:hover {
+  background: var(--panel-2);
+}
+
+.cm-icon-btn svg {
+  width: 18px;
+  height: 18px;
+}
+
+/* floating submenu */
+.cm-submenu {
+  position: fixed;
+  z-index: 61;
+  min-width: 190px;
+  max-height: 72vh;
+  overflow-y: auto;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 5px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
 }
 
 /* ---------- toast ---------- */
