@@ -20,14 +20,6 @@ export interface LoadMeta {
   exif: ExifItem[];
 }
 
-export interface FolderEntry {
-  name: string;
-  path: string;
-  size: number;
-  modified: string;
-  modifiedSecs: number;
-}
-
 export type ViewMode = "actual" | "fit" | "fitWidth" | "dualL2R" | "dualR2L";
 
 export type Interpolation = "bilinear" | "bicubic" | "lanczos";

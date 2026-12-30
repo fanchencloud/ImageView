@@ -60,7 +60,7 @@ export class UI {
   private toastTimer: number | null = null;
   exifVisible = false;
   immersive = false;
-  private slideshowRunning = false;
+  private lastTitle = "";
 
   constructor(app: App) {
     this.app = app;
@@ -73,6 +73,9 @@ export class UI {
     this.wireDragDrop();
     this.wireModals();
 
+    app.onZoomUpdate = percent => {
+      $("st-zoom").textContent = app.meta ? `${percent.toFixed(0)}%` : "";
+    };
     app.onStatusUpdate = () => this.updateStatus();
     app.onMetaChange = (m) => this.onMetaChange(m);
     app.onFilesChange = () => this.updateStatus();
@@ -133,8 +136,8 @@ export class UI {
     $("tb-folder").onclick = () => void a.openFolderDialog();
     $("tb-prev").onclick = () => void a.prev();
     $("tb-next").onclick = () => void a.next();
-    $("tb-zoomin").onclick = () => { a.viewer.zoomIn(); this.updateStatus(); };
-    $("tb-zoomout").onclick = () => { a.viewer.zoomOut(); this.updateStatus(); };
+    $("tb-zoomin").onclick = () => a.viewer.zoomIn();
+    $("tb-zoomout").onclick = () => a.viewer.zoomOut();
     $("tb-mode").onclick = () => void a.cycleViewMode();
     $("tb-rotl").onclick = () => a.viewer.rotateBy(-90);
     $("tb-rotr").onclick = () => a.viewer.rotateBy(90);
@@ -258,7 +261,11 @@ export class UI {
     const hint = $("empty-hint");
     if (hint) hint.style.display = a.viewer.hasImage() ? "none" : "block";
     // title
-    void getCurrentWindow().setTitle(m ? `${m.name} - ImageView` : "ImageView");
+    const title = m ? `${m.name} - ImageView` : "ImageView";
+    if (title !== this.lastTitle) {
+      this.lastTitle = title;
+      void getCurrentWindow().setTitle(title);
+    }
     // mode label
     const label = $("tb-mode-label");
     if (label) label.textContent = MODE_LABELS[a.viewer.getMode()];
@@ -324,11 +331,10 @@ export class UI {
   private updateSlideshowBtn() {
     const b = $("tb-slide");
     if (!b) return;
-    const running = getSettings().slideshowInterval > 0;
+    const running = this.app.slideshowRunning;
     b.innerHTML = running ? ICONS.stop : ICONS.play;
     b.classList.toggle("active", running);
     b.title = running ? "停止幻灯片 (Ctrl+0)" : "幻灯片放映";
-    this.slideshowRunning = running;
   }
 
   // ---------- window controls ----------
@@ -364,7 +370,6 @@ export class UI {
           // clamp single-event spikes (momentum/free-spin wheels)
           const delta = Math.max(-150, Math.min(150, e.deltaY * unit));
           a.viewer.wheelZoom(delta, cx, cy);
-          this.updateStatus();
         }
         this.showToolbar();
       },
@@ -696,7 +701,7 @@ export class UI {
     const intervals = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 15, 20, 30, 60];
     const slideEntries: CmSubEntry[] = intervals.map((sec) => ({
       label: sec === 0 ? "停止放映" : `${sec} 秒`,
-      check: s.slideshowInterval === sec,
+      check: (a.slideshowRunning ? s.slideshowInterval : 0) === sec,
       key: sec > 0 && sec <= 9 ? `Ctrl+${sec}` : undefined,
       action: () => void a.setSlideshowInterval(sec),
     }));
@@ -931,7 +936,7 @@ export class UI {
     }));
     row(gView, "插值算法", select([["bilinear", "Bilinear（快）"], ["bicubic", "Bicubic（慢，高品质）"], ["lanczos", "Lanczos（慢，高品质）"]],
       s.interpolation,
-      (v) => void saveSettings({ interpolation: v })
+      (v) => void a.changeDecodeSettings({ interpolation: v })
     ));
     row(gView, "翻页效果", select([["none", "无"], ["fade", "淡出"], ["slide", "滑动"], ["flip", "翻转"]],
       s.pageFx,
@@ -953,12 +958,12 @@ export class UI {
 
     // 图像
     const gImg = group("图像");
-    row(gImg, "根据 EXIF 自动旋转", checkbox(s.exifRotation, (v) => void saveSettings({ exifRotation: v })));
+    row(gImg, "根据 EXIF 自动旋转", checkbox(s.exifRotation, (v) => void a.changeDecodeSettings({ exifRotation: v })));
 
     // 幻灯片
     const gSlide = group("幻灯片");
     row(gSlide, "间隔（秒）", select([["0", "停止"], ["1", "1"], ["2", "2"], ["3", "3"], ["5", "5"], ["10", "10"], ["15", "15"], ["30", "30"], ["60", "60"]],
-      String(s.slideshowInterval),
+      String(a.slideshowRunning ? s.slideshowInterval : 0),
       (v) => void a.setSlideshowInterval(parseInt(v))
     ));
     row(gSlide, "循环", checkbox(s.slideshowLoop, (v) => void saveSettings({ slideshowLoop: v })));

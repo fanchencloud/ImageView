@@ -1,6 +1,6 @@
 [package]
 name = "imageview"
-version = "0.2.0"
+version = "0.2.1"
 description = "ImageView - a fast cross-platform image viewer"
 authors = ["chen"]
 edition = "2021"

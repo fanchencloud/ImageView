@@ -3,20 +3,15 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open as dialogOpen } from "@tauri-apps/plugin-dialog";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
-import type { AppSettings, FolderEntry, LoadMeta, ViewMode } from "./types";
+import type { AppSettings, LoadMeta, ViewMode } from "./types";
 import { MODE_ORDER, formatSize } from "./types";
 import { getSettings, saveSettings } from "./settings";
-import { Viewer, type GifSource } from "./viewer";
+import { Viewer } from "./viewer";
+import { ImageCache, dispose, type CacheEntry } from "./cache";
 
 const IMAGE_EXTS = ["jpg", "jpeg", "jfif", "png", "gif", "bmp", "webp", "tif", "tiff", "ico", "hdr", "dds", "tga"];
 const PREVIEW_CAP = 4096; // max delivered dimension for fast navigation
 const HIGHRES_CAP = 8192; // max delivered dimension for 1:1 viewing
-
-interface CacheEntry {
-  meta: LoadMeta;
-  bitmap: ImageBitmap;
-  gif?: GifSource;
-}
 
 export class App {
   viewer: Viewer;
@@ -25,14 +20,16 @@ export class App {
   folder = "";
   meta: LoadMeta | null = null;
 
-  private cache = new Map<string, CacheEntry>();
+  private cache = new ImageCache();
+  private folderSeq = 0;
+  private upgrading = new WeakSet<LoadMeta>();
   private loadSeq = 0;
-  private upgraded = new Set<string>();
   private upgradeTimer: number | null = null;
   private slideTimer: number | null = null;
   private boundsSaveTimer: number | null = null;
 
   // UI hooks (wired by ui.ts / main.ts)
+  onZoomUpdate: (percent: number) => void = () => {};
   onStatusUpdate: () => void = () => {};
   onMetaChange: (meta: LoadMeta | null) => void = () => {};
   onFilesChange: () => void = () => {};
@@ -41,7 +38,10 @@ export class App {
 
   constructor(private stage: HTMLElement) {
     this.viewer = new Viewer(document.getElementById("canvas") as HTMLCanvasElement, stage);
-    this.viewer.onZoomChange = () => this.onStatusUpdate();
+    this.viewer.onZoomChange = (percent) => {
+      this.onZoomUpdate(percent);
+      this.maybeUpgradeResolution();
+    };
     const win = getCurrentWindow();
     win.onResized(() => this.scheduleBoundsSave());
     win.onMoved(() => this.scheduleBoundsSave());
@@ -50,31 +50,13 @@ export class App {
   // ---------- opening ----------
 
   async openPath(path: string) {
-    let kind = "missing";
+    const seq = ++this.folderSeq;
     try {
-      kind = await invoke<string>("path_kind", { path });
-    } catch {
-      /* ignore */
+      const [dir, file] = await invoke<[string, string | null]>("resolve_path", { path });
+      if (seq === this.folderSeq) await this.openFolder(dir, file ?? undefined);
+    } catch (e) {
+      if (seq === this.folderSeq) this.toast(String(e));
     }
-    if (kind === "dir") return this.openFolder(path);
-    if (kind === "missing") {
-      this.toast(`路径不存在: ${path}`);
-      return;
-    }
-    const i = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
-    const dir = i > 0 ? path.slice(0, i) : ".";
-    const name = path.slice(i + 1);
-    if (!this.isImageExt(name)) {
-      this.toast(`不支持的文件类型: ${name}`);
-      return;
-    }
-    await this.openFolder(dir, path);
-  }
-
-  private isImageExt(name: string): boolean {
-    const i = name.lastIndexOf(".");
-    if (i < 0) return false;
-    return IMAGE_EXTS.includes(name.slice(i + 1).toLowerCase());
   }
 
   async openDialog() {
@@ -99,38 +81,50 @@ export class App {
 
   async openFolder(dir: string, firstFile?: string) {
     const s = getSettings();
-    let entries: FolderEntry[] = [];
+    const seq = ++this.folderSeq;
+    let files: string[];
     try {
-      entries = await invoke<FolderEntry[]>("scan_folder", {
+      files = await invoke<string[]>("scan_folder", {
         path: dir,
         sortBy: s.sortBy,
         descending: s.sortDescending,
       });
     } catch (e) {
-      this.toast(String(e));
+      if (seq === this.folderSeq) this.toast(String(e));
       return;
     }
+    if (seq !== this.folderSeq) return;
+    const idx = firstFile ? files.indexOf(firstFile) : 0;
+    if (idx < 0) {
+      this.toast(`未找到图像: ${firstFile}`);
+      return;
+    }
+    this.resetImages();
     this.folder = dir;
-    this.files = entries.map((e) => e.path);
+    this.files = files;
     this.index = -1;
-    this.meta = null;
     this.onFilesChange();
-    void saveSettings({ lastFolder: dir });
-    if (this.files.length === 0) {
-      this.meta = null;
-      this.index = -1;
-      this.viewer.setSource(null);
-      this.onMetaChange(null);
+    if (s.lastFolder !== dir) void saveSettings({ lastFolder: dir });
+    if (files.length === 0) {
+      this.stopSlideshow();
       this.toast("此文件夹中没有图像文件");
-      this.onStatusUpdate();
       return;
     }
-    let idx = 0;
-    if (firstFile) {
-      const i = this.files.indexOf(firstFile);
-      if (i >= 0) idx = i;
-    }
-    await this.gotoClamped(idx, idx >= this.index ? 1 : -1);
+    await this.gotoClamped(idx, 1);
+  }
+
+  private resetImages() {
+    ++this.loadSeq;
+    this.meta = null;
+    this.viewer.setSource(null);
+    this.cache.clear();
+    this.onMetaChange(null);
+  }
+
+  async changeDecodeSettings(patch: Partial<Pick<AppSettings, "interpolation" | "exifRotation">>) {
+    void saveSettings(patch);
+    this.resetImages();
+    if (this.index >= 0) await this.gotoClamped(this.index, 1);
   }
 
   // ---------- navigation ----------
@@ -165,7 +159,7 @@ export class App {
     const len = this.files.length;
     if (len === 0) return;
     const s = getSettings();
-    let idx = this.index - this.stepSize();
+    let idx = this.index > 0 ? Math.max(0, this.index - this.stepSize()) : -1;
     if (idx < 0) {
       if (viaSlide && s.slideshowLoop) {
         idx = len - 1;
@@ -189,7 +183,8 @@ export class App {
 
   async last() {
     if (this.files.length === 0) return;
-    await this.gotoClamped(this.files.length - 1, 1);
+    const last = this.files.length - 1;
+    await this.gotoClamped(last - last % this.stepSize(), 1);
   }
 
   async jump(delta: number) {
@@ -216,9 +211,11 @@ export class App {
   private async switchFolder(dir: 1 | -1) {
     if (!this.folder) return;
     try {
+      const seq = ++this.folderSeq;
       const folders = await invoke<string[]>("list_sibling_image_folders", {
-        path: this.meta?.path || this.folder,
+        path: this.folder,
       });
+      if (seq !== this.folderSeq) return;
       if (folders.length < 2) {
         this.toast(dir > 0 ? "没有下一个文件夹" : "没有上一个文件夹");
         return;
@@ -238,19 +235,31 @@ export class App {
   private async gotoClamped(idx: number, fxDir: number) {
     if (this.files.length === 0) return;
     const target = Math.min(Math.max(idx, 0), this.files.length - 1);
-    if (target === this.index && this.meta) return;
+    if (target === this.index && this.meta?.path === this.files[target]) return;
 
     const s = getSettings();
     const path = this.files[target];
     this.index = target;
     this.onFilesChange();
 
-    if (s.pageFx !== "none" && this.viewer.hasImage()) {
-      this.viewer.beginPageFx(s.pageFx, fxDir);
+    const seq = ++this.loadSeq;
+    try {
+      const entry = await this.preview(path);
+      if (seq !== this.loadSeq || !entry) return;
+      if (s.pageFx !== "none" && this.viewer.hasImage()) {
+        this.viewer.beginPageFx(s.pageFx, fxDir);
+      }
+      this.showEntry(entry);
+      this.prefetchNext();
+    } catch (e) {
+      if (seq !== this.loadSeq) return;
+      this.meta = null;
+      this.viewer.setSource(null);
+      this.onMetaChange(null);
+      this.toast(String(e));
+    } finally {
+      this.trimCache();
     }
-    await this.loadAndShow(path);
-    this.prefetchNext();
-    this.maybeUpgradeResolution();
   }
 
   // ---------- loading ----------
@@ -262,47 +271,38 @@ export class App {
     return { w: Math.max(w, 64), h: Math.max(h, 64) };
   }
 
-  async loadAndShow(path: string) {
-    // No loading indicator by design: the previous image stays on screen
-    // until the new one is fully ready, then swaps in. The seq guard keeps
-    // abandoned (superseded) loads from overwriting the latest one.
-    const seq = ++this.loadSeq;
-    const s = getSettings();
-    const cached = this.cache.get(path);
-    if (cached) {
-      if (seq !== this.loadSeq) return;
-      this.showEntry(cached);
-      return;
-    }
-    try {
-      let entry: CacheEntry;
-      if (path.toLowerCase().endsWith(".gif")) {
-        entry = await this.loadGif(path);
-      } else {
-        const { w, h } = this.previewMax();
-        entry = await this.loadStill(path, w, h, s.interpolation, s.exifRotation);
-      }
-      if (seq !== this.loadSeq) return;
-      this.cacheSet(path, entry);
-      this.showEntry(entry);
-    } catch (e) {
-      if (seq !== this.loadSeq) return;
-      this.toast(String(e));
-      this.meta = null;
-      this.onMetaChange(null);
-      this.onStatusUpdate();
-    }
+  private neighborPath() {
+    return this.stepSize() === 2 ? this.files[this.index + 1] : undefined;
   }
 
-  private async bitmapFromRgba(rgba: Uint8ClampedArray, w: number, h: number): Promise<ImageBitmap> {
-    const tmp = document.createElement("canvas");
-    tmp.width = w;
-    tmp.height = h;
-    const ctx = tmp.getContext("2d")!;
-    const imgData = ctx.createImageData(w, h);
-    imgData.data.set(rgba);
-    ctx.putImageData(imgData, 0, 0);
-    return createImageBitmap(tmp);
+  private trimCache() {
+    const target = this.files[this.index];
+    const neighbor = this.neighborPath();
+    this.cache.trim(entry => this.viewer.usesBitmap(entry.bitmap) ||
+      entry.meta.path === target || entry.meta.path === neighbor);
+  }
+
+  private preview(path: string, asNeighbor = false) {
+    const gif = path.toLowerCase().endsWith(".gif");
+    const poster = asNeighbor && gif;
+    // A dual-page GIF poster must never satisfy a request for the animation.
+    const key = poster ? path + "\0poster" : path;
+    const wanted = () => {
+      if (poster) return path === this.neighborPath();
+      return path === this.files[this.index] || (!gif && (
+        path === this.neighborPath() || path === this.files[this.index + this.stepSize()]
+      ));
+    };
+    return this.cache.load(key, () => {
+      if (gif && !poster) return this.loadGif(path);
+      const { w, h } = this.previewMax();
+      const s = getSettings();
+      return this.loadStill(path, w, h, s.interpolation, s.exifRotation);
+    }, wanted);
+  }
+
+  private bitmapFromRgba(rgba: Uint8ClampedArray<ArrayBuffer>, w: number, h: number) {
+    return createImageBitmap(new ImageData(rgba, w, h));
   }
 
   private async loadStill(
@@ -338,15 +338,20 @@ export class App {
     off += 4;
     const frames: ImageBitmap[] = [];
     const delays: number[] = [];
-    for (let i = 0; i < count; i++) {
-      const delay = dv.getUint32(off, true);
-      const fw = dv.getUint32(off + 4, true);
-      const fh = dv.getUint32(off + 8, true);
-      off += 12;
-      const rgba = new Uint8ClampedArray(resp, off, fw * fh * 4);
-      off += fw * fh * 4;
-      frames.push(await this.bitmapFromRgba(rgba, fw, fh));
-      delays.push(delay);
+    try {
+      for (let i = 0; i < count; i++) {
+        const delay = dv.getUint32(off, true);
+        const fw = dv.getUint32(off + 4, true);
+        const fh = dv.getUint32(off + 8, true);
+        off += 12;
+        const rgba = new Uint8ClampedArray(resp, off, fw * fh * 4);
+        off += fw * fh * 4;
+        frames.push(await this.bitmapFromRgba(rgba, fw, fh));
+        delays.push(delay);
+      }
+    } catch (error) {
+      frames.forEach(frame => frame.close());
+      throw error;
     }
     meta.frameCount = count;
     return { meta, bitmap: frames[0], gif: { frames, delays } };
@@ -354,89 +359,71 @@ export class App {
 
   private showEntry(entry: CacheEntry, keepView = false) {
     this.meta = entry.meta;
+    this.viewer.setSource(entry.bitmap, entry.gif ?? null, keepView, entry.meta);
     this.onMetaChange(entry.meta);
-    this.viewer.setSource(entry.bitmap, entry.gif ?? null, keepView);
     this.updateNeighbor();
-    this.onStatusUpdate();
   }
 
   private updateNeighbor() {
-    const m = this.viewer.getMode();
-    if (m !== "dualL2R" && m !== "dualR2L") {
-      this.viewer.setNeighbor(null);
-      return;
-    }
-    const ni = m === "dualL2R" ? this.index + 1 : this.index - 1;
-    if (ni < 0 || ni >= this.files.length) {
-      this.viewer.setNeighbor(null);
-      return;
-    }
-    const np = this.files[ni];
-    const cached = this.cache.get(np);
-    if (cached) {
-      this.viewer.setNeighbor(cached.bitmap);
-      return;
-    }
+    const path = this.neighborPath();
+    const seq = this.loadSeq;
     this.viewer.setNeighbor(null);
-    const { w, h } = this.previewMax();
-    const s = getSettings();
-    this.loadStill(np, w, h, s.interpolation, s.exifRotation)
-      .then((e) => {
-        this.cacheSet(np, e);
-        const cur = this.viewer.getMode();
-        const off = cur === "dualL2R" ? 1 : -1;
-        if (cur === m && this.files[this.index + off] === np) {
-          this.viewer.setNeighbor(e.bitmap);
+    if (!path || !this.meta) {
+      this.trimCache();
+      return;
+    }
+    void this.preview(path, true)
+      .then(entry => {
+        if (entry && seq === this.loadSeq && path === this.neighborPath()) {
+          this.viewer.setNeighbor(entry.bitmap, entry.meta);
         }
       })
-      .catch(() => {});
+      .catch(() => {}) // An unreadable neighbor must not hide the main page.
+      .finally(() => this.trimCache());
   }
 
   private prefetchNext() {
-    const ni = this.index + this.stepSize();
-    if (ni >= this.files.length || ni < 0) return;
-    const np = this.files[ni];
-    if (this.cache.has(np) || np.toLowerCase().endsWith(".gif")) return;
-    const { w, h } = this.previewMax();
-    const s = getSettings();
-    this.loadStill(np, w, h, s.interpolation, s.exifRotation)
-      .then((e) => this.cacheSet(np, e))
-      .catch(() => {});
+    const path = this.files[this.index + this.stepSize()];
+    if (!path || path.toLowerCase().endsWith(".gif")) return;
+    void this.preview(path).catch(() => {}).finally(() => this.trimCache());
   }
 
-  /** re-request at higher resolution when viewing near 1:1 */
   private maybeUpgradeResolution() {
-    if (this.upgradeTimer) clearTimeout(this.upgradeTimer);
-    this.upgradeTimer = window.setTimeout(() => {
-      const m = this.viewer.getMode();
-      const percent = this.viewer.getZoomPercent();
-      const needFull = m === "actual" || percent >= 96;
-      if (!needFull || !this.meta || !this.meta.downscaled) return;
-      if (this.upgraded.has(this.meta.path)) return;
-      this.upgraded.add(this.meta.path);
-      const path = this.meta.path;
-      const s = getSettings();
-      this.loadStill(path, HIGHRES_CAP, HIGHRES_CAP, s.interpolation, s.exifRotation)
-        .then((e) => {
-          if (this.meta?.path !== path) return;
-          this.cacheSet(path, e);
-          this.showEntry(e, true); // keep current view
-        })
-        .catch(() => {});
-    }, 450);
-  }
-
-  private cacheSet(path: string, entry: CacheEntry) {
-    this.cache.set(path, entry);
-    if (this.cache.size > 4) {
-      const first = this.cache.keys().next().value;
-      if (first !== undefined && first !== path) {
-        const old = this.cache.get(first);
-        old?.bitmap.close();
-        old?.gif?.frames.forEach((f) => f.close());
-        this.cache.delete(first);
-      }
+    if (this.upgradeTimer !== null) {
+      clearTimeout(this.upgradeTimer);
+      this.upgradeTimer = null;
     }
+    const meta = this.meta;
+    if (!meta?.downscaled || meta.animated || this.upgrading.has(meta)) return;
+    const available = Math.max(meta.width, meta.height);
+    const needed = Math.max(meta.origWidth, meta.origHeight) * this.viewer.getZoomPercent() / 100;
+    if (available >= HIGHRES_CAP || needed <= available + 1) return;
+
+    this.upgradeTimer = window.setTimeout(async () => {
+      this.upgradeTimer = null;
+      const wanted = () => this.meta === meta && this.files[this.index] === meta.path;
+      if (!wanted()) return;
+      this.upgrading.add(meta);
+      const s = getSettings();
+      try {
+        const entry = await this.cache.decode(
+          () => this.loadStill(meta.path, HIGHRES_CAP, HIGHRES_CAP, s.interpolation, s.exifRotation),
+          wanted
+        );
+        if (!entry) return;
+        if (!wanted()) {
+          dispose(entry);
+          return;
+        }
+        this.showEntry(entry, true);
+        this.cache.put(meta.path, entry);
+        this.trimCache();
+      } catch {
+        // Keep the preview. A later zoom or navigation can retry.
+      } finally {
+        this.upgrading.delete(meta);
+      }
+    }, 450);
   }
 
   // ---------- mode & view ----------
@@ -446,7 +433,6 @@ export class App {
     void saveSettings({ viewMode: mode });
     this.updateNeighbor();
     this.onStatusUpdate();
-    this.maybeUpgradeResolution();
   }
 
   async cycleViewMode() {
@@ -457,7 +443,7 @@ export class App {
 
   async refreshFolder() {
     if (!this.folder) return;
-    const cur = this.meta?.path;
+    const cur = this.files[this.index];
     await this.openFolder(this.folder, cur);
   }
 
@@ -467,17 +453,23 @@ export class App {
     const s = getSettings();
     if (s.slideshowInterval <= 0) return;
     this.stopSlideshowSilent();
-    const tick = () => {
+    const tick = async () => {
+      const timer = this.slideTimer;
       const st = getSettings();
       if (st.slideshowRandom) {
-        void this.randomJump(1);
+        await this.randomJump(1);
       } else {
-        void this.next(true);
+        await this.next(true);
       }
+      if (timer === null || timer !== this.slideTimer) return;
       this.slideTimer = window.setTimeout(tick, st.slideshowInterval * 1000);
     };
     this.slideTimer = window.setTimeout(tick, s.slideshowInterval * 1000);
     this.onSlideshowChange();
+  }
+
+  get slideshowRunning() {
+    return this.slideTimer !== null;
   }
 
   private stopSlideshowSilent() {
@@ -508,7 +500,7 @@ export class App {
   }
 
   async setSlideshowInterval(sec: number) {
-    await saveSettings({ slideshowInterval: sec });
+    void saveSettings({ slideshowInterval: sec });
     if (sec <= 0) {
       this.stopSlideshow();
       this.toast("停止幻灯片");
@@ -521,38 +513,27 @@ export class App {
   // ---------- file operations ----------
 
   async deleteCurrent() {
-    if (!this.meta) return;
+    if (!this.meta || this.meta.path !== this.files[this.index] || confirmResolver) return;
+    this.stopSlideshow();
     const path = this.meta.path;
     const ok = await confirmDialog("删除", `是否将该文件删除至回收站？\n${path}`);
-    if (!ok) return;
+    if (!ok || this.meta?.path !== path || this.files[this.index] !== path) return;
     try {
       await invoke("delete_to_trash", { path });
-      this.cacheDelete(path);
       this.toast("已删除");
-      const wasLast = this.index >= this.files.length - 1;
-      this.files = this.files.filter((p) => p !== path);
+      const removed = this.files.indexOf(path);
+      if (removed < 0) return;
+      const selected = this.files[this.index];
+      this.files.splice(removed, 1);
+      this.resetImages();
+      this.index = -1;
       this.onFilesChange();
-      if (this.files.length === 0) {
-        this.meta = null;
-        this.index = -1;
-        this.viewer.setSource(null);
-        this.onMetaChange(null);
-        this.onStatusUpdate();
-        return;
+      if (this.files.length) {
+        await this.gotoClamped(selected === path ? removed : this.files.indexOf(selected), 1);
       }
-      this.index = Math.min(this.index, this.files.length - 1);
-      if (wasLast) this.index = Math.max(0, this.index - 1);
-      await this.loadAndShow(this.files[this.index]);
     } catch (e) {
       this.toast(String(e));
     }
-  }
-
-  private cacheDelete(path: string) {
-    const e = this.cache.get(path);
-    e?.bitmap.close();
-    e?.gif?.frames.forEach((f) => f.close());
-    this.cache.delete(path);
   }
 
   async copyCurrentImage() {
@@ -611,6 +592,7 @@ export class App {
     this.boundsSaveTimer = window.setTimeout(async () => {
       try {
         const win = getCurrentWindow();
+        if (await win.isMaximized() || await win.isMinimized() || document.fullscreenElement) return;
         const size = await win.innerSize();
         const pos = await win.outerPosition();
         await saveSettings({ windowBounds: [pos.x, pos.y, size.width, size.height] });
@@ -636,24 +618,17 @@ export class App {
     this.viewer.setMode(s.viewMode);
     this.viewer.setStretchSmall(s.stretchSmall);
 
-    let paths: string[] = [];
-    try {
-      paths = await invoke<string[]>("take_pending_paths");
-    } catch {
-      /* ignore */
-    }
-    await listen("imageview://open-paths", async () => {
+    const openPending = async () => {
       try {
-        const p = await invoke<string[]>("take_pending_paths");
-        if (p.length) await this.openPath(p[p.length - 1]);
-      } catch {
-        /* ignore */
+        const paths = await invoke<string[]>("take_pending_paths");
+        if (paths.length) await this.openPath(paths[paths.length - 1]);
+      } catch (e) {
+        this.toast(String(e));
       }
-    });
-
-    if (paths.length > 0) {
-      await this.openPath(paths[paths.length - 1]);
-    }
+    };
+    // Subscribe before draining so a second instance cannot slip between them.
+    await listen("imageview://open-paths", openPending);
+    await openPending();
     // A fresh launch deliberately does NOT restore lastFolder — the empty
     // hint (drag & drop / F2 / F) is shown instead. lastFolder is still kept
     // in settings and used as the folder-dialog's initial directory.

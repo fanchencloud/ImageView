@@ -1,4 +1,4 @@
-import type { ViewMode } from "./types";
+import type { LoadMeta, ViewMode } from "./types";
 
 export interface GifSource {
   frames: ImageBitmap[];
@@ -6,6 +6,12 @@ export interface GifSource {
 }
 
 type Src = ImageBitmap | null;
+type OriginalSize = Pick<LoadMeta, "origWidth" | "origHeight">;
+
+interface EffectLayer {
+  canvas: HTMLCanvasElement;
+  source: Src;
+}
 
 const DUAL_GAP = 24; // css px between dual pages
 
@@ -14,10 +20,11 @@ export class Viewer {
   private ctx: CanvasRenderingContext2D;
   private stage: HTMLElement;
 
-  private fxCanvas: HTMLCanvasElement;
-  private fxCtx: CanvasRenderingContext2D;
-  private fxCanvas2: HTMLCanvasElement;
-  private fxCtx2: CanvasRenderingContext2D;
+  private primaryFx: EffectLayer = { canvas: document.createElement("canvas"), source: null };
+  private neighborFx: EffectLayer = { canvas: document.createElement("canvas"), source: null };
+  private original?: OriginalSize;
+  private neighborOriginal?: OriginalSize;
+  private lastPercent = 0;
   private snapCanvas: HTMLCanvasElement;
 
   private mode: ViewMode = "fit";
@@ -34,7 +41,6 @@ export class Viewer {
   flipV = false;
   invert = false;
   gamma = 1;
-  private fxDirty = true;
 
   /** user zoom multiplier on top of the mode's base scale */
   private z = 1;
@@ -66,10 +72,6 @@ export class Viewer {
     this.canvas = canvas;
     this.stage = stage;
     this.ctx = canvas.getContext("2d")!;
-    this.fxCanvas = document.createElement("canvas");
-    this.fxCtx = this.fxCanvas.getContext("2d")!;
-    this.fxCanvas2 = document.createElement("canvas");
-    this.fxCtx2 = this.fxCanvas2.getContext("2d")!;
     this.snapCanvas = document.createElement("canvas");
   }
 
@@ -92,22 +94,30 @@ export class Viewer {
   }
 
   /** primary still source; `gif` optional animated source (replaces still). */
-  setSource(bmp: Src, gif?: GifSource | null, keepView = false) {
+  setSource(bmp: Src, gif?: GifSource | null, keepView = false, original?: OriginalSize) {
     this.stopGif();
     this.source = bmp;
-    this.neighbor = null;
+    this.original = original;
+    this.gifIndex = 0;
+    this.lastPercent = 0;
+    if (!bmp) this.releaseLayer(this.primaryFx);
+    this.setNeighbor(null);
     this.gif = gif ?? null;
-    this.fxDirty = true;
     if (!keepView) this.resetView(this.zoomLocked);
     if (this.gif && this.gif.frames.length > 1) this.startGif();
     this.requestRender();
   }
 
   /** neighbor page for dual-page modes */
-  setNeighbor(bmp: Src) {
+  setNeighbor(bmp: Src, original?: OriginalSize) {
+    this.neighborOriginal = original;
+    if (!bmp) this.releaseLayer(this.neighborFx);
     this.neighbor = bmp;
-    this.fxDirty = true;
     this.requestRender();
+  }
+
+  usesBitmap(bitmap: ImageBitmap) {
+    return bitmap === this.source || bitmap === this.neighbor;
   }
 
   hasImage(): boolean {
@@ -126,21 +136,19 @@ export class Viewer {
   zoomStep1(dir: 1 | -1) {
     const cur = this.getZoomPercent();
     const next = Math.max(1, cur + dir);
-    this.applyZoom(next / cur, this.stage.clientWidth / 2, this.stage.clientHeight / 2);
+    this.setZoomPercent(next);
   }
 
   /** set absolute zoom percent (relative to 100%) */
   setZoomPercent(percent: number) {
-    const cur = this.getZoomPercent();
-    if (cur <= 0) return;
-    this.applyZoom(percent / cur, this.stage.clientWidth / 2, this.stage.clientHeight / 2);
+    this.setZoomPercentAt(percent, this.stage.clientWidth / 2, this.stage.clientHeight / 2);
   }
 
   /** set absolute zoom percent, anchored at stage-relative (cx, cy) */
   setZoomPercentAt(percent: number, cx: number, cy: number) {
     const cur = this.getZoomPercent();
     if (cur <= 0) return;
-    this.applyZoom(percent / cur, cx, cy);
+    this.applyZoom(this.z * percent / cur, cx, cy);
   }
 
   /**
@@ -172,7 +180,7 @@ export class Viewer {
   }
 
   getZoomPercent(): number {
-    return this.baseScale * this.z * 100;
+    return this.baseScale * this.z * (window.devicePixelRatio || 1) * 100;
   }
 
   setZoomLocked(v: boolean) {
@@ -196,7 +204,6 @@ export class Viewer {
 
   setRotation(deg: number) {
     this.rotation = ((deg % 360) + 360) % 360;
-    this.fxDirty = true;
     this.requestRender();
   }
 
@@ -206,25 +213,23 @@ export class Viewer {
 
   setFlipH(v: boolean) {
     this.flipH = v;
-    this.fxDirty = true;
     this.requestRender();
   }
 
   setFlipV(v: boolean) {
     this.flipV = v;
-    this.fxDirty = true;
     this.requestRender();
   }
 
   setInvert(v: boolean) {
     this.invert = v;
-    this.fxDirty = true;
+    this.primaryFx.source = this.neighborFx.source = null;
     this.requestRender();
   }
 
   setGamma(g: number) {
     this.gamma = g;
-    this.fxDirty = true;
+    this.primaryFx.source = this.neighborFx.source = null;
     this.requestRender();
   }
 
@@ -272,8 +277,7 @@ export class Viewer {
     const tick = () => {
       if (!this.gif) return;
       this.gifIndex = (this.gifIndex + 1) % this.gif.frames.length;
-      this.fxDirty = true;
-      this.render();
+      this.requestRender();
       const delay = this.gif.delays[this.gifIndex] ?? 100;
       this.gifTimer = window.setTimeout(tick, delay);
     };
@@ -298,7 +302,6 @@ export class Viewer {
     this.panX = cx - sw / 2 - ux * this.baseScale * this.z;
     this.panY = cy - sh / 2 - uy * this.baseScale * this.z;
     this.requestRender();
-    this.onZoomChange?.(this.getZoomPercent());
   }
 
   /** Animate z toward wheelTargetZ (log-space exponential approach), keeping
@@ -323,7 +326,6 @@ export class Viewer {
       this.panX = this.wheelAnchorX - sw / 2 - this.wheelAnchorUX * this.baseScale * this.z;
       this.panY = this.wheelAnchorY - sh / 2 - this.wheelAnchorUY * this.baseScale * this.z;
       this.requestRender();
-      this.onZoomChange?.(this.getZoomPercent());
       if (this.z === target) {
         this.wheelTargetZ = null;
         this.wheelAnimId = null;
@@ -342,63 +344,64 @@ export class Viewer {
     this.wheelTargetZ = null;
   }
 
-  private ensureFx(src: Src, target: HTMLCanvasElement, tctx: CanvasRenderingContext2D) {
-    if (!src) return false;
-    const sw = src.width;
-    const sh = src.height;
-    const rot = this.rotation;
-    const swap = rot === 90 || rot === 270;
-    const w = swap ? sh : sw;
-    const h = swap ? sw : sh;
-    if (target.width !== w || target.height !== h) {
-      target.width = w;
-      target.height = h;
+  private releaseLayer(layer: EffectLayer) {
+    layer.source = null;
+    if (layer.canvas.width) layer.canvas.width = 0;
+  }
+
+  // Pixel effects depend on the source frame and LUT only. Apply rotation,
+  // mirroring, zoom and pan on the final canvas without reading pixels back.
+  private withEffects(src: ImageBitmap, layer: EffectLayer): CanvasImageSource {
+    if (!this.invert && this.gamma === 1) {
+      this.releaseLayer(layer);
+      return src;
     }
-    tctx.setTransform(1, 0, 0, 1, 0, 0);
-    tctx.clearRect(0, 0, w, h);
-    tctx.save();
-    tctx.translate(w / 2, h / 2);
-    if (rot !== 0) tctx.rotate((rot * Math.PI) / 180);
-    tctx.scale(this.flipH ? -1 : 1, this.flipV ? -1 : 1);
-    tctx.drawImage(src, -sw / 2, -sh / 2, sw, sh);
-    tctx.restore();
-    // pixel ops (invert / gamma) — combined LUT, single pass
-    if (this.invert || this.gamma !== 1) {
-      const lut = new Uint8ClampedArray(256);
-      for (let i = 0; i < 256; i++) {
-        const v = this.invert ? 255 - i : i;
-        lut[i] = this.gamma !== 1 ? 255 * Math.pow(v / 255, 1 / this.gamma) : v;
-      }
-      try {
-        const img = tctx.getImageData(0, 0, w, h);
+    const canvas = layer.canvas;
+    if (layer.source === src) return canvas;
+    const { width, height } = src;
+    if (canvas.width !== width) canvas.width = width;
+    if (canvas.height !== height) canvas.height = height;
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    if (!ctx) return src;
+    ctx.clearRect(0, 0, width, height);
+    ctx.drawImage(src, 0, 0);
+    const lut = new Uint8ClampedArray(256);
+    for (let i = 0; i < 256; i++) {
+      const v = this.invert ? 255 - i : i;
+      lut[i] = this.gamma === 1 ? v : 255 * Math.pow(v / 255, 1 / this.gamma);
+    }
+    // Keep the temporary pixel buffer below 16 MiB even at 8192 × 8192.
+    const rows = Math.max(1, Math.floor(16 * 1024 * 1024 / (4 * width)));
+    try {
+      for (let y = 0; y < height; y += rows) {
+        const img = ctx.getImageData(0, y, width, Math.min(rows, height - y));
         const d = img.data;
         for (let i = 0; i < d.length; i += 4) {
           d[i] = lut[d[i]];
           d[i + 1] = lut[d[i + 1]];
           d[i + 2] = lut[d[i + 2]];
         }
-        tctx.putImageData(img, 0, 0);
-      } catch {
-        /* image may be tainted in rare cases; skip ops */
+        ctx.putImageData(img, 0, y);
       }
+    } catch {
+      // Some WebViews restrict the maximum readable canvas size.
+      this.releaseLayer(layer);
+      return src;
     }
-    return true;
+    layer.source = src;
+    return canvas;
   }
 
   private fitScaleFor(w: number, h: number, stageW: number, stageH: number): number {
+    const fit = Math.min(stageW / w, stageH / h);
+    const actual = 1 / (window.devicePixelRatio || 1);
     switch (this.mode) {
-      case "actual": {
-        if (this.stretchSmall && (w < stageW || h < stageH)) {
-          return Math.min(stageW / w, stageH / h);
-        }
-        return 1;
-      }
-      case "fit":
-        return Math.min(stageW / w, stageH / h);
+      case "actual":
+        return this.stretchSmall ? Math.max(actual, fit) : actual;
       case "fitWidth":
         return stageW / w;
       default:
-        return Math.min((stageW - DUAL_GAP) / 2 / w, stageH / h);
+        return this.stretchSmall ? fit : Math.min(actual, fit);
     }
   }
 
@@ -423,44 +426,39 @@ export class Viewer {
       return;
     }
 
-    // effects canvases
-    const hasFx = this.ensureFx(src, this.fxCanvas, this.fxCtx);
-    if (!hasFx) return;
-    let hasNeighbor = false;
     const dual = this.mode === "dualL2R" || this.mode === "dualR2L";
-    if (dual && this.neighbor) {
-      hasNeighbor = this.ensureFx(this.neighbor, this.fxCanvas2, this.fxCtx2);
-    }
-
-    const fw = this.fxCanvas.width;
-    const fh = this.fxCanvas.height;
-    const stageCX = stageW / 2 + this.panX;
-    const stageCY = stageH / 2 + this.panY;
-
-    if (dual) {
-      const nw = hasNeighbor ? this.fxCanvas2.width : fw;
-      const nh = hasNeighbor ? this.fxCanvas2.height : fh;
-      const halfW = (stageW - DUAL_GAP) / 2;
-      this.baseScale = Math.min(
-        this.fitScaleFor(fw, fh, halfW, stageH),
-        hasNeighbor ? this.fitScaleFor(nw, nh, halfW, stageH) : 1
-      );
-      const s = this.baseScale * this.z;
-      const leftCX = stageW * 0.25 + this.panX;
-      const rightCX = stageW * 0.75 + this.panX;
-      ctx.imageSmoothingEnabled = true;
-      ctx.imageSmoothingQuality = "high";
-      ctx.drawImage(this.fxCanvas, leftCX - (fw * s) / 2, stageCY - (fh * s) / 2, fw * s, fh * s);
-      if (hasNeighbor) {
-        ctx.drawImage(this.fxCanvas2, rightCX - (nw * s) / 2, stageCY - (nh * s) / 2, nw * s, nh * s);
-      }
-    } else {
-      this.baseScale = this.fitScaleFor(fw, fh, stageW, stageH);
-      const s = this.baseScale * this.z;
-      ctx.imageSmoothingEnabled = true;
-      ctx.imageSmoothingQuality = "high";
-      ctx.drawImage(this.fxCanvas, stageCX - (fw * s) / 2, stageCY - (fh * s) / 2, fw * s, fh * s);
-    }
+    const neighbor = dual ? this.neighbor : null;
+    const pageW = dual ? Math.max(1, (stageW - DUAL_GAP) / 2) : stageW;
+    const swap = this.rotation === 90 || this.rotation === 270;
+    // Layout is based on the oriented original, independent of preview resolution.
+    const size = (bmp: ImageBitmap, original?: OriginalSize) => {
+      const w = original?.origWidth ?? bmp.width;
+      const h = original?.origHeight ?? bmp.height;
+      return { w, h, fit: this.fitScaleFor(swap ? h : w, swap ? w : h, pageW, stageH) };
+    };
+    const main = size(src, this.original);
+    const other = neighbor ? size(neighbor, this.neighborOriginal) : null;
+    this.baseScale = Math.min(main.fit, other?.fit ?? main.fit);
+    const scale = this.baseScale * this.z;
+    const centerX = stageW / 2 + this.panX;
+    const centerY = stageH / 2 + this.panY;
+    const offset = dual ? (pageW + DUAL_GAP) / 2 * this.z : 0;
+    const side = this.mode === "dualR2L" ? 1 : -1;
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = "high";
+    const draw = (bmp: ImageBitmap, layer: EffectLayer, dims: typeof main, x: number) => {
+      const drawable = this.withEffects(bmp, layer);
+      const w = dims.w * scale;
+      const h = dims.h * scale;
+      ctx.save();
+      ctx.translate(x, centerY);
+      if (this.rotation) ctx.rotate(this.rotation * Math.PI / 180);
+      ctx.scale(this.flipH ? -1 : 1, this.flipV ? -1 : 1);
+      ctx.drawImage(drawable, -w / 2, -h / 2, w, h);
+      ctx.restore();
+    };
+    draw(src, this.primaryFx, main, centerX + offset * side);
+    if (neighbor && other) draw(neighbor, this.neighborFx, other, centerX - offset * side);
 
     // page-turn FX overlay
     if (this.fx) {
@@ -488,15 +486,14 @@ export class Viewer {
           ctx.drawImage(snap, 0, 0, stageW, stageH);
         }
         ctx.restore();
-        // keep animating
-        this.rafPending = true;
-        requestAnimationFrame(() => {
-          this.rafPending = false;
-          this.render();
-        });
+        this.requestRender();
       }
     }
 
-    this.onZoomChange?.(this.getZoomPercent());
+    const percent = this.getZoomPercent();
+    if (percent !== this.lastPercent) {
+      this.lastPercent = percent;
+      this.onZoomChange?.(percent);
+    }
   }
 }

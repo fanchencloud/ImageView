@@ -9,9 +9,9 @@
 ## 功能特性
 
 - **浏览**：实际大小 / 适应窗口 / 适应宽度 / 双页（左→右、右→左）五种模式；按 EXIF Orientation 自动校正方向
-- **缩放**：滚轮以光标为锚点缩放、拖拽平移、Ctrl+K 锁定缩放；大图渐进加载（预览 4096px → 需要时升级 8192px 高清）
+- **缩放**：滚轮以光标为锚点缩放、拖拽平移、Ctrl+K 锁定缩放；大图按窗口大小预览（最长边上限 4096px），放大后按需升级至最长边 8192px。100% 按原图像素与屏幕物理像素一一对应计算
 - **文件夹导航**：自然排序（img2.png 排在 img10.png 前），`[` / `]` 在含图片的兄弟文件夹间切换，支持按名称/日期/大小/类型排序
-- **GIF 动画**：逐帧播放，帧率自适应，内存预算 400MB
+- **GIF 动画**：按帧延迟播放，单张动图最多加载 600 帧、400 MiB 的帧像素数据
 - **EXIF 面板**（Tab）：相机厂商/型号、镜头、曝光时间、光圈、焦距、等效焦距、ISO、GPS 等
 - **图像处理**：旋转、水平/垂直翻转、反相、Gamma 调节
 - **幻灯片**：Ctrl+0~9 设定间隔秒数，支持循环与随机
@@ -87,13 +87,13 @@ npm run tauri build    # 发布构建
 构建产物（.deb）位于：
 
 ```
-src-tauri/target/release/bundle/deb/imageview_0.1.0_amd64.deb
+src-tauri/target/release/bundle/deb/ImageView_0.2.1_amd64.deb
 ```
 
 安装：
 
 ```bash
-sudo apt install ./src-tauri/target/release/bundle/deb/imageview_0.1.0_amd64.deb
+sudo apt install ./src-tauri/target/release/bundle/deb/ImageView_0.2.1_amd64.deb
 ```
 
 ### 4. 可选：剪贴板复制图像
@@ -109,18 +109,9 @@ sudo apt install -y wl-clipboard    # Wayland（GNOME 默认）
 
 ### 5. 可选：文件关联
 
-安装 .deb 后已带桌面启动器。若希望图片文件的「打开方式」中出现 ImageView，可执行：
+安装 .deb 后已包含启动器与 MIME 文件关联。可选用以下命令将 ImageView 设为 PNG 和 JPEG 的默认查看器。
 
 ```bash
-# 先确认实际的 desktop 文件名
-ls /usr/share/applications | grep -i image
-
-# 写入 MimeType（文件名以上一步结果为准）
-sudo sed -i '/^\[Desktop Entry\]/a MimeType=image/jpeg;image/png;image/gif;image/webp;image/bmp;image/tiff;image/x-icon;image/vnd.microsoft.icon;' \
-  /usr/share/applications/imageview.desktop
-sudo update-desktop-database
-
-# 设为默认图片查看器（可选）
 xdg-mime default imageview.desktop image/png image/jpeg
 ```
 
@@ -144,11 +135,12 @@ npm install
 npm run tauri dev
 ```
 
-注意：`bundle.targets` 当前为 `["deb"]`（面向 Ubuntu 分发），在 Windows 上直接 `npm run tauri build` 会在打包阶段失败。Windows 上只构建免安装可执行文件用 `--no-bundle`（Windows 平台的 `--bundles` 仅接受 msi/nsis）：
+Windows 上可通过以下命令生成 MSI 和 NSIS 安装包，也可单独构建可执行文件。
 
 ```bash
+npm run tauri build -- --bundles msi,nsis
 npm run tauri build -- --no-bundle
-# 产物：src-tauri/target/release/imageview.exe（双击即可运行，依赖已装的 WebView2 Runtime）
+# 产物为 src-tauri/target/release/imageview.exe，依赖 WebView2 Runtime
 ```
 
 Windows 已知限制：「复制图像」暂回退为复制文件路径到剪贴板。
@@ -170,6 +162,18 @@ Windows 已知限制：「复制图像」暂回退为复制文件路径到剪贴
 - 壁纸设置仅支持 GNOME（Linux）与 Windows
 - 压缩包内看图暂不支持
 
+## 缓存与测试
+
+位图缓存按最近使用顺序淘汰，默认最多 12 项，按 RGBA 数据量估算的软上限为 256 MiB。当前展示的图片和双页邻图会保留，解码、IPC 和 Canvas 还会占用额外内存。前端同时最多发起两个图片解码请求。
+
+```bash
+npm test
+npm run build
+cargo test --locked --manifest-path src-tauri/Cargo.toml
+```
+
+前端测试使用 Node.js 和模拟的 Canvas、定时器与 Tauri 接口，不操作真实回收站。Rust 测试使用临时目录和生成的测试图像。
+
 ## 项目结构
 
 ```
@@ -177,6 +181,7 @@ Windows 已知限制：「复制图像」暂回退为复制文件路径到剪贴
 ├── src/
 │   ├── main.ts           # 入口
 │   ├── app.ts            # 应用逻辑（打开/导航/缓存/幻灯片/文件操作）
+│   ├── cache.ts          # 位图缓存、请求合并与解码并发限制
 │   ├── viewer.ts         # Canvas 渲染（浏览模式/缩放/旋转/翻页特效/GIF）
 │   ├── ui.ts             # 工具栏/状态栏/右键菜单/设置/EXIF 面板
 │   ├── keys.ts           # 快捷键

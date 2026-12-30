@@ -94,7 +94,8 @@ export async function loadSettings(): Promise<AppSettings> {
 }
 
 export async function saveSettings(patch: Partial<AppSettings>): Promise<void> {
-  Object.assign(current, patch);
+  // Handlers holding the previous settings must see a stable snapshot.
+  current = { ...current, ...patch };
   try {
     await invoke("save_settings", { settings: toRust(current) });
   } catch (e) {

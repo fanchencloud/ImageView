@@ -3,10 +3,10 @@
 //! Binary IPC protocol (little-endian):
 //! - `load_image`:      [u32 meta_len][meta JSON][width*height*4 RGBA bytes]
 //! - `load_gif_frames`: [u32 meta_len][meta JSON][u32 frame_count]
-//!                      then per frame: [u32 delay_ms][u32 w][u32 h][w*h*4 RGBA]
+//!   then per frame: [u32 delay_ms][u32 w][u32 h][w*h*4 RGBA]
 
-use exif::{Reader as ExifReader, Rational, Tag, Value};
-use fast_image_resize::{FilterType, Resizer, ResizeAlg, ResizeOptions};
+use exif::{Rational, Reader as ExifReader, Tag, Value};
+use fast_image_resize::{FilterType, ResizeAlg, ResizeOptions, Resizer};
 use image::codecs::gif::GifDecoder;
 use image::{AnimationDecoder, DynamicImage, ImageReader};
 use serde::Serialize;
@@ -63,9 +63,24 @@ fn value_to_string(v: &Value) -> Option<String> {
                 Some(s)
             }
         }
-        Value::Short(xs) => Some(xs.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(", ")),
-        Value::Long(xs) => Some(xs.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(", ")),
-        Value::Byte(xs) => Some(xs.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(", ")),
+        Value::Short(xs) => Some(
+            xs.iter()
+                .map(|x| x.to_string())
+                .collect::<Vec<_>>()
+                .join(", "),
+        ),
+        Value::Long(xs) => Some(
+            xs.iter()
+                .map(|x| x.to_string())
+                .collect::<Vec<_>>()
+                .join(", "),
+        ),
+        Value::Byte(xs) => Some(
+            xs.iter()
+                .map(|x| x.to_string())
+                .collect::<Vec<_>>()
+                .join(", "),
+        ),
         _ => None,
     }
 }
@@ -93,12 +108,22 @@ fn fmt_rational_1(r: Rational, suffix: &str) -> String {
     format!("{:.1}{}", r.to_f64(), suffix)
 }
 
+fn gps_degrees(values: &[Rational]) -> Option<f64> {
+    let [deg, min, sec, ..] = values else {
+        return None;
+    };
+    if deg.denom == 0 || min.denom == 0 || sec.denom == 0 {
+        return None;
+    }
+    Some(deg.to_f64() + min.to_f64() / 60.0 + sec.to_f64() / 3600.0)
+}
+
 /// Returns (friendly items, orientation).
 fn parse_exif(bytes: &[u8]) -> (Vec<ExifItem>, u32) {
     let mut items: Vec<ExifItem> = Vec::new();
     let mut orientation: u32 = 1;
-    let mut gps_lat: Option<Rational> = None;
-    let mut gps_lon: Option<Rational> = None;
+    let mut gps_lat: Option<f64> = None;
+    let mut gps_lon: Option<f64> = None;
     let mut lat_ref = String::new();
     let mut lon_ref = String::new();
 
@@ -180,12 +205,12 @@ fn parse_exif(bytes: &[u8]) -> (Vec<ExifItem>, u32) {
             Tag::Copyright => push_field(&mut items, "版权", f),
             Tag::GPSLatitude => {
                 if let Value::Rational(xs) = &f.value {
-                    gps_lat = xs.first().copied();
+                    gps_lat = gps_degrees(xs);
                 }
             }
             Tag::GPSLongitude => {
                 if let Value::Rational(xs) = &f.value {
-                    gps_lon = xs.first().copied();
+                    gps_lon = gps_degrees(xs);
                 }
             }
             Tag::GPSLatitudeRef => {
@@ -203,22 +228,10 @@ fn parse_exif(bytes: &[u8]) -> (Vec<ExifItem>, u32) {
     }
 
     if let (Some(lat), Some(lon)) = (gps_lat, gps_lon) {
-        if lat.denom > 0 && lon.denom > 0 {
-            let lat_d = lat.to_f64();
-            let lon_d = lon.to_f64();
-            let lat_s = if lat_ref == "S" {
-                format!("{:.4}° S", -lat_d.abs())
-            } else {
-                format!("{:.4}° N", lat_d.abs())
-            };
-            let lon_s = if lon_ref == "W" {
-                format!("{:.4}° W", -lon_d.abs())
-            } else {
-                format!("{:.4}° E", lon_d.abs())
-            };
+        if lat <= 90.0 && lon <= 180.0 {
             items.push(ExifItem {
                 label: "GPS".into(),
-                value: format!("{} {}", lat_s, lon_s),
+                value: format!("{:.6}° {} {:.6}° {}", lat, lat_ref, lon, lon_ref),
             });
         }
     }
@@ -242,10 +255,18 @@ fn apply_orientation(img: DynamicImage, o: u32) -> DynamicImage {
 
 // ---------------- decoding ----------------
 
-fn decode_image(bytes: &[u8]) -> Result<(DynamicImage, String), String> {
-    let reader = ImageReader::new(Cursor::new(bytes))
+fn decode_image(bytes: &[u8], path: &Path) -> Result<(DynamicImage, String), String> {
+    let mut reader = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .map_err(|e| format!("无法识别图像格式: {}", e))?;
+    // TGA has no reliable magic bytes. Prefer the detected format when available.
+    if reader.format().is_none()
+        && path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("tga"))
+    {
+        reader.set_format(image::ImageFormat::Tga);
+    }
     let fmt = reader.format().ok_or("不支持的图像格式")?;
     let img = reader
         .decode()
@@ -262,7 +283,12 @@ fn alg_for(filter: &str) -> ResizeAlg {
 }
 
 /// Downscale only (never upscale); no-op when already within bounds.
-fn resize_to(img: DynamicImage, max_w: u32, max_h: u32, filter: &str) -> Result<DynamicImage, String> {
+fn resize_to(
+    img: DynamicImage,
+    max_w: u32,
+    max_h: u32,
+    filter: &str,
+) -> Result<DynamicImage, String> {
     if max_w == 0 || max_h == 0 {
         return Ok(img);
     }
@@ -278,7 +304,7 @@ fn resize_to(img: DynamicImage, max_w: u32, max_h: u32, filter: &str) -> Result<
     // grayscale to Luma8, 16-bit PNGs to U16x4, ...) while dst is always
     // RGBA8 — so normalize the source to RGBA8 first, otherwise resizing any
     // non-RGBA8 image fails with "Pixel type of source image does not match".
-    let src = DynamicImage::ImageRgba8(img.to_rgba8());
+    let src = DynamicImage::ImageRgba8(img.into_rgba8());
     let mut dst = image::ImageBuffer::new(dw, dh);
     let opts = ResizeOptions::new().resize_alg(alg_for(filter));
     let mut resizer = Resizer::new();
@@ -313,23 +339,37 @@ pub async fn load_image(
     filter: String,
     exif_rotation: bool,
 ) -> Result<Response, String> {
-    let p = Path::new(&path);
+    tauri::async_runtime::spawn_blocking(move || {
+        load_still(&path, max_w, max_h, &filter, exif_rotation)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+fn load_still(
+    path: &str,
+    max_w: u32,
+    max_h: u32,
+    filter: &str,
+    exif_rotation: bool,
+) -> Result<Response, String> {
+    let p = Path::new(path);
     let st = std::fs::metadata(p).map_err(|_| format!("无法打开文件: {}", path))?;
     let bytes = std::fs::read(p).map_err(|e| format!("读取文件失败: {}", e))?;
 
-    let (mut img, format) = decode_image(&bytes)?;
-    let orig = (img.width(), img.height());
+    let (mut img, format) = decode_image(&bytes, p)?;
 
     let (exif_items, orientation) = parse_exif(&bytes);
     if exif_rotation && orientation > 1 {
         img = apply_orientation(img, orientation);
     }
 
-    let img = resize_to(img, max_w, max_h, &filter)?;
+    let orig = (img.width(), img.height());
+    let img = resize_to(img, max_w, max_h, filter)?;
     let downscaled = img.width() < orig.0 || img.height() < orig.1;
 
     let meta = LoadMeta {
-        name: file_name_of(&path),
+        name: file_name_of(path),
         orig_width: orig.0,
         orig_height: orig.1,
         width: img.width(),
@@ -341,10 +381,10 @@ pub async fn load_image(
         frame_count: 0,
         downscaled,
         exif: exif_items,
-        path: path.clone(),
+        path: path.to_owned(),
     };
 
-    let rgba = img.to_rgba8();
+    let rgba = img.into_rgba8();
     let meta_json = serde_json::to_vec(&meta).map_err(|e| e.to_string())?;
     let mut blob = Vec::with_capacity(4 + meta_json.len() + (rgba.as_raw().len()));
     blob.extend_from_slice(&(meta_json.len() as u32).to_le_bytes());
@@ -363,93 +403,102 @@ pub async fn load_gif_frames(
     max_h: u32,
     filter: String,
 ) -> Result<Response, String> {
-    let p = Path::new(&path);
+    tauri::async_runtime::spawn_blocking(move || {
+        gif_bytes(&path, max_w, max_h, &filter).map(Response::new)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+fn gif_bytes(path: &str, max_w: u32, max_h: u32, filter: &str) -> Result<Vec<u8>, String> {
+    let p = Path::new(path);
     let st = std::fs::metadata(p).map_err(|_| format!("无法打开文件: {}", path))?;
-    let bytes = std::fs::read(p).map_err(|e| format!("读取文件失败: {}", e))?;
-
+    let file = std::fs::File::open(p).map_err(|e| format!("读取文件失败: {}", e))?;
     let decoder =
-        GifDecoder::new(Cursor::new(bytes)).map_err(|e| format!("GIF 解码失败: {}", e))?;
+        GifDecoder::new(BufReader::new(file)).map_err(|e| format!("GIF 解码失败: {}", e))?;
 
-    let mut frame_data: Vec<(u32, u32, u32, Vec<u8>)> = Vec::new();
-    let mut orig_dims = (0u32, 0u32);
+    let mut frames = decoder.into_frames().take(GIF_MAX_FRAMES);
+    let first = frames
+        .next()
+        .ok_or("GIF 文件中没有可解码的帧")?
+        .map_err(|e| format!("GIF 帧解码失败: {}", e))?;
+    let orig_width = first.buffer().width();
+    let orig_height = first.buffer().height();
     let mut budget = GIF_MEM_BUDGET;
-
-    for frame in decoder.into_frames() {
-        let frame = frame.map_err(|e| format!("GIF 帧解码失败: {}", e))?;
-        let (n, d) = frame.delay().numer_denom_ms();
-        let mut ms = if d == 0 { 100 } else { ((n as f64) / (d as f64)).round() as u32 };
-        if ms < 20 {
-            ms = 20;
-        }
-        if ms > 10_000 {
-            ms = 10_000;
-        }
-        let buf = frame.into_buffer();
-        if frame_data.is_empty() {
-            orig_dims = (buf.width(), buf.height());
-        }
-        let out: image::RgbaImage = if max_w > 0 && max_h > 0 {
-            let scale = (max_w as f64 / buf.width() as f64).min(max_h as f64 / buf.height() as f64);
-            if scale < 1.0 {
-                let dw = ((buf.width() as f64) * scale).round().max(1.0) as u32;
-                let dh = ((buf.height() as f64) * scale).round().max(1.0) as u32;
-                let mut dst = image::ImageBuffer::new(dw, dh);
-                let opts = ResizeOptions::new().resize_alg(alg_for(&filter));
-                let mut resizer = Resizer::new();
-                let dyn_img = DynamicImage::ImageRgba8(buf);
-                resizer
-                    .resize(&dyn_img, &mut dst, Some(&opts))
-                    .map_err(|e| format!("GIF 帧缩放失败: {}", e))?;
-                dst
-            } else {
-                buf
-            }
-        } else {
-            buf
-        };
-        let px = (out.width() as u64) * (out.height() as u64) * 4;
-        if px > budget {
-            break;
-        }
-        budget -= px;
-        frame_data.push((ms, out.width(), out.height(), out.into_raw()));
-        if frame_data.len() >= GIF_MAX_FRAMES || budget == 0 {
-            break;
-        }
-    }
-
-    if frame_data.is_empty() {
-        return Err("GIF 文件中没有可解码的帧".into());
-    }
-
-    let meta = LoadMeta {
-        name: file_name_of(&path),
-        orig_width: orig_dims.0,
-        orig_height: orig_dims.1,
-        width: frame_data[0].1,
-        height: frame_data[0].2,
+    let mut count = 0u32;
+    let mut blob = Vec::new();
+    let mut meta = LoadMeta {
+        name: file_name_of(path),
+        orig_width,
+        orig_height,
+        width: 0,
+        height: 0,
         format: "gif".into(),
         file_size: st.len(),
         modified: mtime_str(&st),
         animated: true,
-        frame_count: frame_data.len() as u32,
-        downscaled: frame_data[0].1 < orig_dims.0 || frame_data[0].2 < orig_dims.1,
+        frame_count: GIF_MAX_FRAMES as u32,
+        downscaled: false,
         exif: Vec::new(),
-        path: path.clone(),
+        path: path.to_owned(),
     };
-
-    let meta_json = serde_json::to_vec(&meta).map_err(|e| e.to_string())?;
-    let mut blob = Vec::new();
-    blob.extend_from_slice(&(meta_json.len() as u32).to_le_bytes());
-    blob.extend_from_slice(&meta_json);
-    blob.extend_from_slice(&(frame_data.len() as u32).to_le_bytes());
-    for (ms, w, h, px) in &frame_data {
+    let mut header_len = 0;
+    let mut resizer = Resizer::new();
+    let opts = ResizeOptions::new().resize_alg(alg_for(filter));
+    for frame in std::iter::once(Ok(first)).chain(frames) {
+        let frame = frame.map_err(|e| format!("GIF 帧解码失败: {}", e))?;
+        let (n, d) = frame.delay().numer_denom_ms();
+        let ms = if d == 0 {
+            100
+        } else {
+            (n as f64 / d as f64).round() as u32
+        }
+        .clamp(20, 10_000);
+        let buf = frame.into_buffer();
+        let out = if max_w > 0 && max_h > 0 && (buf.width() > max_w || buf.height() > max_h) {
+            let scale = (max_w as f64 / buf.width() as f64).min(max_h as f64 / buf.height() as f64);
+            let dw = (buf.width() as f64 * scale).round().max(1.0) as u32;
+            let dh = (buf.height() as f64 * scale).round().max(1.0) as u32;
+            let mut dst = image::RgbaImage::new(dw, dh);
+            resizer
+                .resize(&buf, &mut dst, Some(&opts))
+                .map_err(|e| format!("GIF 帧缩放失败: {}", e))?;
+            dst
+        } else {
+            buf
+        };
+        let px = out.as_raw().len() as u64;
+        if px > budget {
+            break;
+        }
+        if count == 0 {
+            meta.width = out.width();
+            meta.height = out.height();
+            meta.downscaled = meta.width < orig_width || meta.height < orig_height;
+            // Reserve the largest possible frame-count field. JSON permits trailing
+            // spaces, so we can patch the header without moving the frame payload.
+            header_len = serde_json::to_vec(&meta).map_err(|e| e.to_string())?.len();
+            blob.resize(8 + header_len, b' ');
+        }
+        budget -= px;
+        count += 1;
         blob.extend_from_slice(&ms.to_le_bytes());
-        blob.extend_from_slice(&w.to_le_bytes());
-        blob.extend_from_slice(&h.to_le_bytes());
-        blob.extend_from_slice(px);
+        blob.extend_from_slice(&out.width().to_le_bytes());
+        blob.extend_from_slice(&out.height().to_le_bytes());
+        blob.extend_from_slice(out.as_raw());
+        if budget < px {
+            break;
+        }
     }
-    Ok(Response::new(blob))
+    if count == 0 {
+        return Err("GIF 单帧超出内存限制".into());
+    }
+    meta.frame_count = count;
+    let json = serde_json::to_vec(&meta).map_err(|e| e.to_string())?;
+    blob[..4].copy_from_slice(&(header_len as u32).to_le_bytes());
+    blob[4..4 + json.len()].copy_from_slice(&json);
+    blob[4 + header_len..8 + header_len].copy_from_slice(&count.to_le_bytes());
+    Ok(blob)
 }
 
 #[cfg(test)]
@@ -481,5 +530,57 @@ mod tests {
         }));
         let out = resize_to(rgba, 100, 100, "bilinear").expect("RGBA8 source must resize");
         assert_eq!((out.width(), out.height()), (100, 50));
+    }
+
+    #[test]
+    fn tga_fallback_and_orientation_dimensions() {
+        let img = DynamicImage::new_rgb8(40, 20);
+        let mut bytes = Vec::new();
+        img.write_to(&mut Cursor::new(&mut bytes), image::ImageFormat::Tga)
+            .unwrap();
+        let (img, format) = decode_image(&bytes, Path::new("test.TGA")).unwrap();
+        assert_eq!(format, "tga");
+        let oriented = apply_orientation(img, 6);
+        assert_eq!((oriented.width(), oriented.height()), (20, 40));
+    }
+
+    #[test]
+    fn gps_includes_minutes_and_seconds() {
+        let r = |num| Rational { num, denom: 1 };
+        assert_eq!(gps_degrees(&[r(30), r(15), r(36)]), Some(30.26));
+        assert!(gps_degrees(&[r(30)]).is_none());
+    }
+
+    #[test]
+    fn gif_payload_matches_header_and_frames() {
+        let path = std::env::temp_dir().join(format!("imageview-{}.gif", rand::random::<u64>()));
+        {
+            let mut encoder =
+                image::codecs::gif::GifEncoder::new(std::fs::File::create(&path).unwrap());
+            for ms in [10, 100] {
+                encoder
+                    .encode_frame(image::Frame::from_parts(
+                        image::RgbaImage::new(8, 4),
+                        0,
+                        0,
+                        image::Delay::from_numer_denom_ms(ms, 1),
+                    ))
+                    .unwrap();
+            }
+        }
+        let data = gif_bytes(path.to_str().unwrap(), 4, 4, "bilinear").unwrap();
+        std::fs::remove_file(path).unwrap();
+        let u32_at =
+            |offset: usize| u32::from_le_bytes(data[offset..offset + 4].try_into().unwrap());
+        let end = 4 + u32_at(0) as usize;
+        let meta: serde_json::Value = serde_json::from_slice(&data[4..end]).unwrap();
+        assert_eq!(meta["frameCount"], 2);
+        assert_eq!(u32_at(end), 2);
+        assert_eq!(
+            (u32_at(end + 4), u32_at(end + 8), u32_at(end + 12)),
+            (20, 4, 2)
+        );
+        assert_eq!(u32_at(end + 4 + 12 + 32), 100);
+        assert_eq!(data.len(), end + 4 + 2 * (12 + 32));
     }
 }

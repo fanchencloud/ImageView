@@ -1,5 +1,5 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import type { App } from "./app";
+import { resolveConfirm, type App } from "./app";
 import type { UI } from "./ui";
 import { getSettings, saveSettings } from "./settings";
 
@@ -23,7 +23,7 @@ export function initKeys(app: App, ui: UI) {
   const v = app.viewer;
 
   window.addEventListener("keydown", (e) => {
-    if (isTypingTarget(e)) return;
+    if (isTypingTarget(e) && e.key !== "Escape") return;
 
     const key = e.key;
     const ctrl = e.ctrlKey;
@@ -41,7 +41,8 @@ export function initKeys(app: App, ui: UI) {
       for (const id of ["settings-modal", "help-modal", "gamma-modal", "confirm-modal"]) {
         const el = document.getElementById(id)!;
         if (!el.classList.contains("hidden")) {
-          el.classList.add("hidden");
+          if (id === "confirm-modal") resolveConfirm(false);
+          else el.classList.add("hidden");
           e.preventDefault();
           return;
         }
@@ -121,13 +122,11 @@ export function initKeys(app: App, ui: UI) {
         case "=":
           e.preventDefault();
           v.zoomStep1(1);
-          ui.updateStatus();
           return;
         case "-":
         case "_":
           e.preventDefault();
           v.zoomStep1(-1);
-          ui.updateStatus();
           return;
         case "k":
         case "K":
@@ -244,24 +243,21 @@ export function initKeys(app: App, ui: UI) {
     }
 
     // Single keys (no modifiers)
-    if (ctrl || alt || shift) return;
+    if (ctrl || alt || (shift && !["+", "*", "_"].includes(key))) return;
     switch (key) {
       case "+":
       case "=":
         e.preventDefault();
         v.zoomIn();
-        ui.updateStatus();
         return;
       case "-":
       case "_":
         e.preventDefault();
         v.zoomOut();
-        ui.updateStatus();
         return;
       case "*":
         e.preventDefault();
         v.setZoomPercent(100);
-        ui.updateStatus();
         return;
       case "0":
         e.preventDefault();

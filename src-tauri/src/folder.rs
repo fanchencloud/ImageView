@@ -1,4 +1,3 @@
-use serde::Serialize;
 use std::fs;
 use std::path::Path;
 use std::time::UNIX_EPOCH;
@@ -7,19 +6,16 @@ pub const IMAGE_EXTS: &[&str] = &[
     "jpg", "jpeg", "jfif", "png", "gif", "bmp", "webp", "tif", "tiff", "ico", "hdr", "dds", "tga",
 ];
 
-#[derive(Serialize, Clone)]
-#[serde(rename_all = "camelCase")]
-pub struct FolderEntry {
-    pub name: String,
-    pub path: String,
-    pub size: u64,
-    pub modified: String,
-    pub modified_secs: u64,
+struct FolderEntry {
+    name: String,
+    path: String,
+    sort_key: u64,
+    extension: String,
 }
 
 pub fn is_image_path(p: &Path) -> bool {
     match p.extension().and_then(|e| e.to_str()) {
-        Some(ext) => IMAGE_EXTS.contains(&ext.to_lowercase().as_str()),
+        Some(ext) => IMAGE_EXTS.iter().any(|e| ext.eq_ignore_ascii_case(e)),
         None => false,
     }
 }
@@ -36,22 +32,31 @@ pub fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
         let b_first = b_rest.chars().next().unwrap();
         if a_first.is_ascii_digit() && b_first.is_ascii_digit() {
             // consume digit runs, compare numerically
-            let ea = a_rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(a_rest.len());
-            let eb = b_rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(b_rest.len());
+            let ea = a_rest
+                .find(|c: char| !c.is_ascii_digit())
+                .unwrap_or(a_rest.len());
+            let eb = b_rest
+                .find(|c: char| !c.is_ascii_digit())
+                .unwrap_or(b_rest.len());
             let na = &a_rest[..ea];
             let nb = &b_rest[..eb];
-            let ord = na.trim_start_matches('0').len().cmp(&nb.trim_start_matches('0').len());
-            let ord = match ord {
-                std::cmp::Ordering::Equal => na.cmp(nb),
-                other => other,
-            };
+            let digits_a = na.trim_start_matches('0');
+            let digits_b = nb.trim_start_matches('0');
+            let ord = digits_a
+                .len()
+                .cmp(&digits_b.len())
+                .then_with(|| digits_a.cmp(digits_b))
+                .then_with(|| na.len().cmp(&nb.len()));
             if ord != std::cmp::Ordering::Equal {
                 return ord;
             }
             a_rest = &a_rest[ea..];
             b_rest = &b_rest[eb..];
         } else {
-            let ord = a_first.to_lowercase().next().cmp(&b_first.to_lowercase().next());
+            let ord = a_first
+                .to_lowercase()
+                .next()
+                .cmp(&b_first.to_lowercase().next());
             if ord != std::cmp::Ordering::Equal {
                 return ord;
             }
@@ -89,97 +94,159 @@ pub fn fmt_modified(secs: i64) -> String {
     )
 }
 
-fn mtime_secs(p: &Path) -> u64 {
-    fs::metadata(p)
-        .and_then(|m| m.modified())
-        .ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
+#[tauri::command]
+pub async fn scan_folder(
+    path: String,
+    sort_by: String,
+    descending: bool,
+) -> Result<Vec<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || scan(Path::new(&path), &sort_by, descending))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
-#[tauri::command]
-pub fn scan_folder(path: String, sort_by: String, descending: bool) -> Result<Vec<FolderEntry>, String> {
-    let dir = Path::new(&path);
-    if !dir.is_dir() {
-        return Err(format!("文件夹不存在: {}", path));
-    }
-    let mut entries: Vec<FolderEntry> = Vec::new();
+fn scan(dir: &Path, sort_by: &str, descending: bool) -> Result<Vec<String>, String> {
+    let mut entries = Vec::new();
     let rd = fs::read_dir(dir).map_err(|e| format!("无法读取文件夹: {}", e))?;
     for item in rd.flatten() {
         let p = item.path();
-        if !p.is_file() || !is_image_path(&p) {
+        if !is_image_path(&p) {
             continue;
         }
         let Ok(meta) = fs::metadata(&p) else { continue };
-        let secs = mtime_secs(&p) as i64;
+        if !meta.is_file() {
+            continue;
+        }
+        let sort_key = match sort_by {
+            "date" => meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_secs())
+                .unwrap_or(0),
+            "size" => meta.len(),
+            _ => 0,
+        };
+        let extension = if sort_by == "type" {
+            p.extension()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_ascii_lowercase()
+        } else {
+            String::new()
+        };
         entries.push(FolderEntry {
             name: item.file_name().to_string_lossy().into_owned(),
             path: p.to_string_lossy().into_owned(),
-            size: meta.len(),
-            modified: fmt_modified(secs),
-            modified_secs: secs as u64,
+            sort_key,
+            extension,
         });
     }
-    let ext_of = |e: &FolderEntry| {
-        Path::new(&e.path)
-            .extension()
-            .map(|x| x.to_string_lossy().to_lowercase())
-            .unwrap_or_default()
-    };
-    match sort_by.as_str() {
-        "date" => entries.sort_by(|a, b| a.modified_secs.cmp(&b.modified_secs)),
-        "size" => entries.sort_by(|a, b| a.size.cmp(&b.size)),
-        "type" => entries.sort_by(|a, b| ext_of(a).cmp(&ext_of(b)).then(natural_cmp(&a.name, &b.name))),
-        _ => entries.sort_by(|a, b| natural_cmp(&a.name, &b.name)),
-    }
+    entries.sort_unstable_by(|a, b| {
+        a.sort_key
+            .cmp(&b.sort_key)
+            .then_with(|| a.extension.cmp(&b.extension))
+            .then_with(|| natural_cmp(&a.name, &b.name))
+            .then_with(|| a.name.cmp(&b.name))
+    });
     if descending {
         entries.reverse();
     }
-    Ok(entries)
+    Ok(entries.into_iter().map(|entry| entry.path).collect())
 }
 
 fn folder_has_image(dir: &Path) -> bool {
     match fs::read_dir(dir) {
-        Ok(rd) => rd.flatten().any(|e| e.path().is_file() && is_image_path(&e.path())),
+        Ok(rd) => rd.flatten().any(|e| {
+            let path = e.path();
+            is_image_path(&path) && path.is_file()
+        }),
         Err(_) => false,
     }
 }
 
-/// Lists image-containing folders around the current one (for [ / ] navigation).
-/// Returns the current folder first (if it contains images), then sibling
-/// subfolders in natural order.
 #[tauri::command]
-pub fn list_sibling_image_folders(path: String) -> Result<Vec<String>, String> {
-    let p = Path::new(&path);
-    let current = if p.is_dir() {
-        p.to_path_buf()
-    } else {
-        p.parent().map(|x| x.to_path_buf()).unwrap_or_else(|| p.to_path_buf())
-    };
-    let mut result: Vec<String> = Vec::new();
-    if folder_has_image(&current) {
-        result.push(current.to_string_lossy().into_owned());
-    }
+pub async fn list_sibling_image_folders(path: String) -> Result<Vec<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || siblings(Path::new(&path)))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+fn siblings(current: &Path) -> Result<Vec<String>, String> {
+    // Keep an empty current folder as the navigation anchor.
+    let mut folders = vec![current.to_path_buf()];
     if let Some(parent) = current.parent() {
-        let mut subs: Vec<std::path::PathBuf> = Vec::new();
-        if let Ok(rd) = fs::read_dir(parent) {
-            for e in rd.flatten() {
-                let pp = e.path();
-                if pp.is_dir() && pp != current && folder_has_image(&pp) {
-                    subs.push(pp);
-                }
+        for item in fs::read_dir(parent).map_err(|e| e.to_string())?.flatten() {
+            let path = item.path();
+            if path != current && path.is_dir() && folder_has_image(&path) {
+                folders.push(path);
             }
         }
-        subs.sort_by(|a, b| {
-            natural_cmp(
-                &a.file_name().map(|x| x.to_string_lossy().into_owned()).unwrap_or_default(),
-                &b.file_name().map(|x| x.to_string_lossy().into_owned()).unwrap_or_default(),
-            )
+        folders.sort_by(|a, b| {
+            let name_a = a.file_name().unwrap_or_default().to_string_lossy();
+            let name_b = b.file_name().unwrap_or_default().to_string_lossy();
+            natural_cmp(&name_a, &name_b).then_with(|| a.cmp(b))
         });
-        for s in subs {
-            result.push(s.to_string_lossy().into_owned());
-        }
     }
-    Ok(result)
+    Ok(folders
+        .into_iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn natural_order_handles_padding_and_large_numbers() {
+        let mut names = [
+            "img10",
+            "img02",
+            "img1",
+            "img2",
+            "img000",
+            "img123456789012345678901",
+        ];
+        names.sort_by(|a, b| natural_cmp(a, b));
+        assert_eq!(
+            names,
+            [
+                "img000",
+                "img1",
+                "img2",
+                "img02",
+                "img10",
+                "img123456789012345678901"
+            ]
+        );
+    }
+
+    #[test]
+    fn scan_and_navigate_in_natural_order() {
+        let root = std::env::temp_dir().join(format!("imageview-{}", rand::random::<u64>()));
+        fs::create_dir(&root).unwrap();
+        for folder in ["A", "B", "C", "empty"] {
+            let dir = root.join(folder);
+            fs::create_dir(&dir).unwrap();
+            if folder != "empty" {
+                fs::write(dir.join("img10.PNG"), [0]).unwrap();
+            }
+        }
+        let b = root.join("B");
+        fs::write(b.join("img2.jpg"), [0, 1]).unwrap();
+        fs::write(b.join("other.txt"), []).unwrap();
+        fs::create_dir(b.join("folder.png")).unwrap();
+        assert_eq!(
+            siblings(&b).unwrap(),
+            ["A", "B", "C"].map(|n| root.join(n).to_string_lossy().into_owned())
+        );
+        let names = scan(&b, "name", false).unwrap();
+        assert_eq!(names.len(), 2);
+        assert!(names[0].ends_with("img2.jpg"));
+        assert_eq!(scan(&b, "size", true).unwrap(), names);
+        assert_eq!(scan(&b, "type", false).unwrap(), names);
+        assert!(scan(&b, "name", true).unwrap()[0].ends_with("img10.PNG"));
+        fs::remove_dir_all(root).unwrap();
+    }
 }
